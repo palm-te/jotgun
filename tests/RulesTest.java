@@ -9,6 +9,19 @@ public class RulesTest {
   }
 
   public static void main(String[] args) {
+    for (String time : new String[] {"9:14 AM", "4:26 PM", "4:28 PM"})
+      eq("2026-12-22", Rules.date("Payment successful\n22 Dec 26, " + time));
+    eq("2026-12-22", Rules.date("22DEC26"));
+    eq("", Rules.date("31 Feb 26"));
+    eq("", Rules.date("22 Dec 261"));
+    eq(true, Rules.scbAlbum("SCB"));
+    eq(true, Rules.scbAlbum("SCB Easy"));
+    eq(true, Rules.scbAlbum("SCB_Slips"));
+    eq(false, Rules.scbAlbum("NotSCB"));
+    eq(false, Rules.scbAlbum(null));
+    eq(true, Rules.candidate(true, "", "", ""));
+    eq(false, Rules.candidate(false, "", "", ""));
+    eq(true, Rules.candidate(false, "12.00", "", "ชำระเงิน"));
     eq("SCB", Rules.bank("SCB EASY"));
     eq("ttb", Rules.bank("T T B"));
     eq("KTB", Rules.bank("Krungthai NEXT"));

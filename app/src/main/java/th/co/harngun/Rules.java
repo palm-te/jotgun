@@ -90,6 +90,19 @@ public class Rules {
     return "";
   }
 
+  static boolean scbAlbum(String album) {
+    return album != null
+        && album.trim().matches("(?i)scb(?:[ _.-]*(?:easy|slips?|bank|payment|transfer))*");
+  }
+
+  static boolean candidate(boolean trustedFolder, String amt, String bank, String text) {
+    return trustedFolder
+        || (!amt.isEmpty()
+            && (!bank.isEmpty()
+                || text.matches(
+                    "(?is).*(โอน|ธนาคาร|รายการ|พร้อมเพย์|ชำระ|transfer|successful|bank|transaction|amount).*")));
+  }
+
   static String date(String raw) {
     String t = raw.replaceAll("[\\u200B-\\u200D\\uFEFF]", "").replace('\u00a0', ' ');
     for (int i = 0; i < 10; i++) t = t.replace((char) ('๐' + i), (char) ('0' + i));
@@ -97,7 +110,7 @@ public class Rules {
         Pattern.compile(
                 "(?i)(?<!\\d)(\\d{1,2})["
                     + " .-]*(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)["
-                    + " .-]*(\\d{4})(?!\\d)")
+                    + " .-]*(\\d{4}|\\d{2})(?!\\d)")
             .matcher(t);
     StringBuffer normalized = new StringBuffer();
     while (english.find()) {
@@ -107,7 +120,13 @@ public class Rules {
                   / 3
               + 1;
       english.appendReplacement(
-          normalized, english.group(1) + "/" + month + "/" + english.group(3));
+          normalized,
+          english.group(1)
+              + "/"
+              + month
+              + "/"
+              + (english.group(3).length() == 2 ? "20" : "")
+              + english.group(3));
     }
     t = english.appendTail(normalized).toString();
     String[] months = "มค กพ มีค เมย พค มิย กค สค กย ตค พย ธค".split(" ");

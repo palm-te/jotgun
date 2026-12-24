@@ -3,6 +3,7 @@ package th.co.harngun;
 import android.content.*;
 import android.graphics.*;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import com.googlecode.tesseract.android.ResultIterator;
 import com.googlecode.tesseract.android.TessBaseAPI;
@@ -66,6 +67,17 @@ class Photos {
                 .9f, 1.8f, .3f, 0, -510, .9f, 1.8f, .3f, 0, -510, .9f, 1.8f, .3f, 0, -510, 0, 0, 0,
                 1, 0
               }));
+      // ttb merchant receipts vary in height, but the header scales with width.
+      if (h >= 1.85 * w) {
+        day =
+            readLine(
+                api,
+                original,
+                new Rect((int) (w * .22), (int) (w * .565), (int) (w * .78), (int) (w * .635)),
+                paint,
+                1280);
+        if (!day.isEmpty()) return day;
+      }
       return readLine(
           api,
           original,
@@ -114,7 +126,7 @@ class Photos {
     }
   }
 
-  static void scan(Context c, SharedPreferences p, Uri picked) throws Exception {
+  static String scan(Context c, SharedPreferences p, Uri picked) throws Exception {
     File dir = new File(c.getFilesDir(), "tessdata");
     dir.mkdirs();
     byte[] buf = new byte[8192];
@@ -130,36 +142,83 @@ class Photos {
         if (!tmp.renameTo(f)) throw new IOException();
       }
     }
-    List<Uri> images = new ArrayList<>();
-    if (picked != null) images.add(picked);
+    Map<Uri, Boolean> images = new LinkedHashMap<>();
+    boolean folderError = false;
+    if (picked != null) images.put(picked, true);
     else {
-      Uri base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-      try (android.database.Cursor cur =
-          c.getContentResolver()
-              .query(
-                  base,
-                  new String[] {"_id", "date_modified", "_size"},
-                  "date_added>=?",
-                  new String[] {"" + p.getLong("since", 0)},
-                  "date_added ASC")) {
-        while (cur != null && cur.moveToNext() && images.size() < 30) {
-          Uri u =
-              ContentUris.withAppendedId(base, cur.getLong(0))
-                  .buildUpon()
-                  .fragment(cur.getString(1) + "-" + cur.getString(2))
-                  .build();
-          if (!p.contains("seen" + u)) images.add(u);
+      long since = p.getLong("since", 0);
+      String folder = p.getString("slipFolder", "");
+      if (!folder.isEmpty()) {
+        try {
+          Uri tree = Uri.parse(folder);
+          Uri children =
+              DocumentsContract.buildChildDocumentsUriUsingTree(
+                  tree, DocumentsContract.getTreeDocumentId(tree));
+          try (android.database.Cursor cur =
+              c.getContentResolver()
+                  .query(
+                      children,
+                      new String[] {"document_id", "mime_type", "last_modified", "_size"},
+                      null,
+                      null,
+                      null)) {
+            if (cur == null) throw new IOException();
+            while (images.size() < 30 && cur.moveToNext()) {
+              if (!Objects.toString(cur.getString(1), "").startsWith("image/")
+                  || (cur.getLong(2) > 0 && cur.getLong(2) / 1000 < since)) continue;
+              Uri key =
+                  DocumentsContract.buildDocumentUriUsingTree(tree, cur.getString(0))
+                      .buildUpon()
+                      .fragment(cur.getString(2) + "-" + cur.getString(3))
+                      .build();
+              if (!p.contains("folderSeen" + key)) images.put(key, true);
+            }
+          }
+        } catch (Exception e) {
+          folderError = true;
+        }
+      }
+      if (images.size() < 30 && Main.canReadGallery(c)) {
+        Uri base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+        List<Uri> others = new ArrayList<>();
+        try (android.database.Cursor cur =
+            c.getContentResolver()
+                .query(
+                    base,
+                    new String[] {"_id", "date_modified", "_size", "bucket_display_name"},
+                    "date_added>=?",
+                    new String[] {Long.toString(since)},
+                    "date_added DESC")) {
+          while (cur != null && images.size() < 30 && cur.moveToNext()) {
+            boolean scb = Rules.scbAlbum(cur.getString(3));
+            if (!scb && others.size() >= 30) continue;
+            Uri key =
+                ContentUris.withAppendedId(base, cur.getLong(0))
+                    .buildUpon()
+                    .fragment(cur.getString(1) + "-" + cur.getString(2))
+                    .build();
+            if (scb) {
+              if (!p.contains("folderSeen" + key)) images.put(key, true);
+            } else if (!p.contains("seen" + key)) others.add(key);
+          }
+        }
+        for (Uri key : others) {
+          if (images.size() >= 30) break;
+          images.put(key, false);
         }
       }
     }
-    if (images.isEmpty()) return;
+    if (images.isEmpty())
+      return folderError
+          ? "เปิดโฟลเดอร์ไม่ได้ • เลือกโฟลเดอร์สลิปอีกครั้ง"
+          : "ไม่มีรูปใหม่ที่เข้าถึงได้";
     TessBaseAPI api = new TessBaseAPI();
     try {
       if (!api.init(c.getFilesDir().getPath(), "tha+eng", TessBaseAPI.OEM_LSTM_ONLY))
         throw new IOException();
       api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
       int errors = 0;
-      for (Uri key : images)
+      for (Uri key : images.keySet())
         try {
           Uri u = key.buildUpon().fragment(null).build();
           MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -173,11 +232,7 @@ class Photos {
               api.setImage(b);
               String text = Objects.toString(api.getUTF8Text(), "");
               String amt = Rules.amount(text), bank = Rules.bank(text);
-              if (picked != null
-                  || (!amt.isEmpty()
-                      && (!bank.isEmpty()
-                          || text.matches(
-                              "(?is).*(โอน|ธนาคาร|รายการ|พร้อมเพย์|transfer|successful|bank|transaction|amount).*")))) {
+              if (Rules.candidate(images.get(key), amt, bank, text)) {
                 String day = Rules.date(text);
                 if (day.isEmpty()) day = retryDate(api, b, bank);
                 File f = new File(c.getFilesDir(), id + ".jpg");
@@ -198,11 +253,17 @@ class Photos {
               b.recycle();
             }
           }
-          if (picked == null) p.edit().putBoolean("seen" + key, true).apply();
+          if (picked == null)
+            p.edit().putBoolean((images.get(key) ? "folderSeen" : "seen") + key, true).apply();
         } catch (Exception e) {
           errors++;
         }
+      if (folderError) return "เปิดโฟลเดอร์ไม่ได้ • เลือกโฟลเดอร์สลิปอีกครั้ง";
       if (errors > 0) throw new IOException();
+      return "ตรวจแล้ว "
+          + images.size()
+          + " รูป"
+          + (images.size() == 30 ? " • กดตรวจต่อเพื่ออ่านชุดถัดไป" : "");
     } finally {
       api.recycle();
     }

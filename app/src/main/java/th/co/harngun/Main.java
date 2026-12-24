@@ -418,33 +418,39 @@ public class Main extends Activity {
         });
   }
 
-  String permission() {
+  static String permission() {
     return Build.VERSION.SDK_INT >= 33
         ? "android.permission.READ_MEDIA_IMAGES"
         : "android.permission.READ_EXTERNAL_STORAGE";
   }
 
-  String partial = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
+  static final String partial = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
+
+  static boolean canReadGallery(Context c) {
+    return c.checkSelfPermission(permission())
+            == android.content.pm.PackageManager.PERMISSION_GRANTED
+        || (Build.VERSION.SDK_INT >= 34
+            && c.checkSelfPermission(partial)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED);
+  }
 
   void scan(Uri u) {
     if (u == null) {
       if (scanning || !p.contains("since")) return;
-      if (checkSelfPermission(permission()) != android.content.pm.PackageManager.PERMISSION_GRANTED
-          && (Build.VERSION.SDK_INT < 34
-              || checkSelfPermission(partial)
-                  != android.content.pm.PackageManager.PERMISSION_GRANTED)) {
-        scanStatus = "ต้องอนุญาตอ่านรูปก่อน";
+      if (!canReadGallery(this) && !p.contains("slipFolder")) {
+        scanStatus = "ต้องอนุญาตอ่านรูปหรือเลือกโฟลเดอร์สลิปก่อน";
+        render();
         return;
       }
     }
+    SharedPreferences prefs = p;
     scanning = true;
     scanStatus = "กำลังอ่านรูป…";
     render();
     photos.execute(
         () -> {
           try {
-            Photos.scan(getApplicationContext(), p, u);
-            scanStatus = "ตรวจเสร็จแล้ว • ตรวจต่อได้ครั้งละ 30 รูป";
+            scanStatus = Photos.scan(getApplicationContext(), prefs, u);
           } catch (Exception | LinkageError e) {
             scanStatus = "อ่านรูปบางรายการไม่ได้ ลองเลือกรูปเอง";
           }
@@ -464,7 +470,42 @@ public class Main extends Activity {
 
   protected void onActivityResult(int r, int code, Intent i) {
     super.onActivityResult(r, code, i);
-    if (code == RESULT_OK && i != null && i.getData() != null) scan(i.getData());
+    if (code != RESULT_OK || i == null || i.getData() == null) return;
+    if (r == 3) {
+      try {
+        Uri tree = i.getData();
+        getContentResolver()
+            .takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        String old = p.getString("slipFolder", "");
+        p.edit()
+            .putString("slipFolder", tree.toString())
+            .putLong(
+                "since",
+                p.getLong(
+                    "since",
+                    LocalDate.now()
+                        .minusDays(7)
+                        .atStartOfDay(ZoneId.systemDefault())
+                        .toEpochSecond()))
+            .apply();
+        if (!old.equals(tree.toString())) releaseFolder(old);
+        scan(null);
+      } catch (SecurityException e) {
+        toast("ให้สิทธิ์อ่านโฟลเดอร์นี้ไม่ได้");
+      }
+    } else if (r == 1) scan(i.getData());
+  }
+
+  void releaseFolder(String old) {
+    if (old.isEmpty()
+        || old.equals(
+            getSharedPreferences(p.contains("sheet") ? "ledger" : "shared", 0)
+                .getString("slipFolder", ""))) return;
+    try {
+      getContentResolver()
+          .releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    } catch (SecurityException ignored) {
+    }
   }
 
   String baht(long n) {
@@ -566,8 +607,51 @@ public class Main extends Activity {
                               2);
                         })
                     .show());
+        button(
+            body,
+            p.contains("slipFolder") ? "เปลี่ยนโฟลเดอร์สลิป" : "เลือกโฟลเดอร์สลิป เช่น SCB",
+            () ->
+                startActivityForResult(
+                    new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                    3));
+        line(
+            body,
+            "เลือกเฉพาะโฟลเดอร์สลิป • รูปทุกใบในโฟลเดอร์โดยตรงที่อยู่ในช่วงตรวจจะเข้าคิวให้ยืนยัน",
+            13);
+        if (p.contains("slipFolder")) {
+          line(
+              body,
+              "โฟลเดอร์ที่เลือก • " + Uri.parse(p.getString("slipFolder", "")).getLastPathSegment(),
+              13);
+          button(
+              body,
+              "ยกเลิกการเลือกโฟลเดอร์",
+              () -> {
+                String old = p.getString("slipFolder", "");
+                p.edit().remove("slipFolder").apply();
+                releaseFolder(old);
+                render();
+              });
+        }
         if (p.contains("since")) {
-          line(body, "ตรวจเฉพาะรูปที่ Android อนุญาต", 13);
+          line(
+              body,
+              "เริ่มตรวจ "
+                  + Instant.ofEpochSecond(p.getLong("since", 0))
+                      .atZone(ZoneId.systemDefault())
+                      .toLocalDate(),
+              13);
+          if (checkSelfPermission(permission())
+              != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            line(
+                body,
+                canReadGallery(this)
+                    ? "Android ให้ดูเฉพาะรูปที่เลือก • เพิ่มสิทธิ์หรือเลือกโฟลเดอร์สลิป"
+                    : "ไม่มีสิทธิ์คลังรูป • ตรวจได้เฉพาะโฟลเดอร์ที่เลือก",
+                13);
           button(body, "ตรวจต่อ", () -> scan(null));
           button(
               body,
