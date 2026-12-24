@@ -1,5 +1,6 @@
 package th.co.harngun;
 
+import static th.co.harngun.I18n.*;
 import static th.co.harngun.Rules.*;
 
 import android.app.*;
@@ -19,10 +20,11 @@ public class Main extends Activity {
   static final ExecutorService photos = Executors.newSingleThreadExecutor(),
       network = Executors.newSingleThreadExecutor();
   static boolean scanning, syncing;
-  static String scanStatus = "", status = "ข้อมูลในเครื่อง";
+  static String scanStatus = "", status = "";
   SharedPreferences p;
   LinearLayout body;
   TextView heading;
+  Button[] navButtons = new Button[4];
 
   String[] names() {
     try {
@@ -36,14 +38,15 @@ public class Main extends Activity {
   }
 
   String describe(JSONObject row) {
-    if ("transfer".equals(row.optString("type"))) return "Transfer • ย้ายเงินระหว่างบัญชีตัวเอง";
-    return (row.optString("type").equals("settlement") ? "คืนให้ " : "")
+    if ("transfer".equals(row.optString("type")))
+      return t("Transfer • ย้ายเงินระหว่างบัญชีตัวเอง", "Transfer • Own accounts");
+    return (row.optString("type").equals("settlement") ? t("คืนให้ ", "Paid back ") : "")
         + row.optString("split").replace(",", " + ");
   }
 
   void task(Callable<String> work) {
     if (syncing) {
-      toast("รอประมวลผลเสร็จก่อน");
+      toast(t("รอประมวลผลเสร็จก่อน", "Please wait for the current task to finish"));
       return;
     }
     syncing = true;
@@ -52,7 +55,10 @@ public class Main extends Activity {
           try {
             status = work.call();
           } catch (Exception e) {
-            status = "เชื่อมต่อไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ตและสิทธิ์";
+            status =
+                t(
+                    "เชื่อมต่อไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ตและสิทธิ์",
+                    "Connection failed. Please check internet and permissions.");
           }
           runOnUiThread(
               () -> {
@@ -66,30 +72,45 @@ public class Main extends Activity {
   void invite(String previous) {
     LinearLayout l = col();
     boolean adding = previous.isEmpty();
-    EditText name = field(l, "ชื่อสมาชิก", previous);
-    EditText email = adding ? field(l, "Gmail ที่จะได้รับสิทธิ์แก้ไขชีตและลิงก์เข้าแอป", "") : null;
+    EditText name = field(l, t("ชื่อสมาชิก", "Member name"), previous);
+    EditText email =
+        adding
+            ? field(
+                l,
+                t(
+                    "Gmail ที่จะได้รับสิทธิ์แก้ไขชีตและลิงก์เข้าแอป",
+                    "Gmail to receive sheet edit access & app invite link"),
+                "")
+            : null;
     if (adding) email.setInputType(33);
     AlertDialog d =
         new AlertDialog.Builder(this)
             .setView(l)
-            .setTitle(adding ? "เชิญสมาชิก / ส่งซ้ำ" : "เปลี่ยนชื่อรวมถึงรายการเดิม")
-            .setPositiveButton(adding ? "แชร์และส่งอีเมล" : "บันทึก", null)
-            .setNegativeButton("กลับ", null)
+            .setTitle(
+                adding
+                    ? t("เชิญสมาชิก / ส่งซ้ำ", "Invite / Resend invite")
+                    : t("เปลี่ยนชื่อรวมถึงรายการเดิม", "Rename member & past entries"))
+            .setPositiveButton(
+                adding ? t("แชร์และส่งอีเมล", "Share & send email") : t("บันทึก", "Save"), null)
+            .setNegativeButton(t("กลับ", "Cancel"), null)
             .show();
     d.getButton(-1)
         .setOnClickListener(
             v -> {
               String n = str(name), address = adding ? str(email).toLowerCase(Locale.ROOT) : "";
               if (!n.matches("[\\p{L}\\p{M}][\\p{L}\\p{M}\\p{N} ._-]{0,29}")) {
-                name.setError("ใช้ชื่อที่ขึ้นต้นด้วยตัวอักษร ไม่เกิน 30 ตัว");
+                name.setError(
+                    t(
+                        "ใช้ชื่อที่ขึ้นต้นด้วยตัวอักษร ไม่เกิน 30 ตัว",
+                        "Start with a letter, up to 30 characters"));
                 return;
               }
               if (adding && !address.matches("[a-z0-9][a-z0-9._+-]*@gmail[.]com")) {
-                email.setError("ตรวจ Gmail");
+                email.setError(t("ตรวจ Gmail", "Check Gmail address"));
                 return;
               }
               if (syncing) {
-                toast("กรุณารอซิงก์เสร็จ");
+                toast(t("กรุณารอซิงก์เสร็จ", "Please wait for sync to finish"));
                 return;
               }
               d.dismiss();
@@ -120,21 +141,24 @@ public class Main extends Activity {
       code = uri.getQueryParameter("join");
     }
     if (!deployment.matches("[a-zA-Z0-9_-]+") || code == null || !code.matches("[a-f0-9-]{72}")) {
-      toast("ลิงก์เชิญไม่ถูกต้อง");
+      toast(t("ลิงก์เชิญไม่ถูกต้อง", "Invalid invite link"));
       return;
     }
     String url = "https://script.google.com/macros/s/" + deployment + "/exec", ticket = code;
     if (getSharedPreferences("shared", 0).contains("sheet")
         && !url.equals(getSharedPreferences("shared", 0).getString("url", ""))) {
-      toast("เชื่อมกับกลุ่มอื่นแล้ว");
+      toast(t("เชื่อมกับกลุ่มอื่นแล้ว", "Already linked to another group"));
       return;
     }
 
     new AlertDialog.Builder(this)
-        .setTitle("เข้ากลุ่มจดกัน")
-        .setMessage("ยืนยันคำเชิญจากเจ้าของกลุ่มที่คุณรู้จักเพื่อเชื่อมกับ Google Sheets")
+        .setTitle(t("เข้ากลุ่มจดกัน", "Join JotGun group"))
+        .setMessage(
+            t(
+                "ยืนยันคำเชิญจากเจ้าของกลุ่มที่คุณรู้จักเพื่อเชื่อมกับ Google Sheets",
+                "Confirm the invite from a group owner you know to connect to Google Sheets"))
         .setPositiveButton(
-            "เข้าร่วม",
+            t("เข้าร่วม", "Join"),
             (d, w) ->
                 task(
                     () -> {
@@ -142,7 +166,7 @@ public class Main extends Activity {
                       String result = Sync.join(shared, url, ticket);
                       if (shared.contains("sheet")
                           && shared.getBoolean("linked", false)
-                          && !result.startsWith("ลิงก์")) {
+                          && !result.equals(Sync.joinExpired())) {
                         getSharedPreferences("mode", 0).edit().putBoolean("group", true).apply();
                         runOnUiThread(
                             () -> {
@@ -152,17 +176,17 @@ public class Main extends Activity {
                       }
                       return result;
                     }))
-        .setNegativeButton("กลับ", null)
+        .setNegativeButton(t("กลับ", "Cancel"), null)
         .show();
   }
 
   void paste() {
     LinearLayout l = col();
-    EditText link = field(l, "วางลิงก์จากอีเมลเชิญ", "");
+    EditText link = field(l, t("วางลิงก์จากอีเมลเชิญ", "Paste link from invite email"), "");
     new AlertDialog.Builder(this)
         .setView(l)
-        .setPositiveButton("เปิดลิงก์", (d, w) -> accept(Uri.parse(str(link))))
-        .setNegativeButton("กลับ", null)
+        .setPositiveButton(t("เปิดลิงก์", "Open link"), (d, w) -> accept(Uri.parse(str(link))))
+        .setNegativeButton(t("กลับ", "Cancel"), null)
         .show();
   }
 
@@ -173,14 +197,16 @@ public class Main extends Activity {
     for (int i = 0; i < 5; i++)
       fields[i] =
           field(
-              l, i == 0 ? "ชื่อของฉัน" : "ชื่อเพื่อน " + i, i < original.length ? original[i] : "");
+              l,
+              i == 0 ? t("ชื่อของฉัน", "My name") : t("ชื่อเพื่อน " + i, "Friend " + i + " name"),
+              i < original.length ? original[i] : "");
     ScrollView sv = new ScrollView(this);
     sv.addView(l);
     new AlertDialog.Builder(this)
-        .setTitle("ชื่อในเครื่อง")
+        .setTitle(t("ชื่อในเครื่อง", "Local names"))
         .setView(sv)
         .setPositiveButton(
-            "บันทึก",
+            t("บันทึก", "Save"),
             (d, w) -> {
               try {
                 JSONArray next = new JSONArray(), before = new JSONArray(Arrays.asList(original));
@@ -204,11 +230,46 @@ public class Main extends Activity {
                     .apply();
                 render();
               } catch (Exception ex) {
-                toast("ตั้งชื่อให้ครบและไม่ซ้ำกัน");
+                toast(t("ตั้งชื่อให้ครบและไม่ซ้ำกัน", "Enter valid, unique names"));
               }
             })
-        .setNegativeButton("กลับ", null)
+        .setNegativeButton(t("กลับ", "Cancel"), null)
         .show();
+  }
+
+  void chooseLanguage() {
+    new AlertDialog.Builder(this)
+        .setTitle(t("เลือกภาษา / Language", "Language / เลือกภาษา"))
+        .setSingleChoiceItems(
+            new String[] {"ไทย", "English"},
+            I18n.en ? 1 : 0,
+            (d, which) -> {
+              boolean nextEn = which == 1;
+              if (nextEn != I18n.en) {
+                I18n.en = nextEn;
+                getSharedPreferences("mode", 0)
+                    .edit()
+                    .putString("lang", nextEn ? "en" : "th")
+                    .apply();
+                status = "";
+                scanStatus = "";
+                updateNavLabels();
+                render();
+              }
+              d.dismiss();
+            })
+        .setNegativeButton(t("กลับ", "Cancel"), null)
+        .show();
+  }
+
+  void updateNavLabels() {
+    String[] tabs = {
+      t("ภาพรวม", "Overview"),
+      t("สลิป", "Slips"),
+      t("รายการ", "Entries"),
+      t("ตั้งค่า", "Settings")
+    };
+    for (int i = 0; i < navButtons.length; i++) if (navButtons[i] != null) navButtons[i].setText(tabs[i]);
   }
 
   ScrollView scroll;
@@ -250,7 +311,7 @@ public class Main extends Activity {
     return t;
   }
 
-  void button(LinearLayout l, String s, Runnable r) {
+  Button button(LinearLayout l, String s, Runnable r) {
     Button b = new Button(this);
     b.setText(s);
     b.setTextSize(14);
@@ -266,6 +327,7 @@ public class Main extends Activity {
             l.getOrientation() == LinearLayout.HORIZONTAL ? 1 : 0);
     lp.setMargins(4, 7, 4, 7);
     l.addView(b, lp);
+    return b;
   }
 
   LinearLayout card() {
@@ -287,16 +349,24 @@ public class Main extends Activity {
   }
 
   Spinner select(LinearLayout l, String title, String[] options, String current) {
+    return select(l, title, options, null, current);
+  }
+
+  Spinner select(LinearLayout l, String title, String[] options, String[] labels, String current) {
     line(l, title, 14);
     Spinner s = new Spinner(this);
-    setOptions(s, options, current);
+    setOptions(s, options, labels, current);
     l.addView(s, -1, dp(48));
     return s;
   }
 
   void setOptions(Spinner s, String[] options, String current) {
-    String[] labels = options.clone();
-    for (int i = 0; i < labels.length; i++) if (labels[i].isEmpty()) labels[i] = "— ไม่ระบุ —";
+    setOptions(s, options, null, current);
+  }
+
+  void setOptions(Spinner s, String[] options, String[] customLabels, String current) {
+    String[] labels = customLabels != null ? customLabels.clone() : options.clone();
+    for (int i = 0; i < labels.length; i++) if (labels[i].isEmpty()) labels[i] = emptyOption();
     s.setAdapter(
         new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, labels));
     s.setSelection(Math.max(0, Arrays.asList(options).indexOf(current)));
@@ -316,11 +386,10 @@ public class Main extends Activity {
 
   public void onCreate(Bundle b) {
     super.onCreate(b);
-    p =
-        getSharedPreferences(
-            getSharedPreferences("mode", 0).getBoolean("group", false) ? "shared" : "ledger", 0);
-    if (!getSharedPreferences("mode", 0).getBoolean("group", false)
-        && !p.getBoolean("namedV4", false)) {
+    SharedPreferences mode = getSharedPreferences("mode", 0);
+    I18n.en = "en".equals(mode.getString("lang", "th"));
+    p = getSharedPreferences(mode.getBoolean("group", false) ? "shared" : "ledger", 0);
+    if (!mode.getBoolean("group", false) && !p.getBoolean("namedV4", false)) {
       try {
         SharedPreferences.Editor e =
             p.edit().remove("url").remove("key").remove("member").remove("sheet").remove("cache");
@@ -343,7 +412,7 @@ public class Main extends Activity {
           }
         e.putBoolean("namedV4", true).commit();
       } catch (Exception ex) {
-        toast("ตรวจรายการเก่าก่อนใช้งาน");
+        toast(t("ตรวจรายการเก่าก่อนใช้งาน", "Review old entries before use"));
       }
     }
     LinearLayout root = col();
@@ -357,25 +426,26 @@ public class Main extends Activity {
           return insets.consumeSystemWindowInsets();
         });
     root.setBackgroundColor(0xfff3f7f2);
-    heading = line(root, getString(R.string.app_name), 22);
+    heading = line(root, t("จดกัน", "JotGun"), 22);
     scroll = new ScrollView(this);
     body = col();
     scroll.addView(body);
     root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
     LinearLayout nav = new LinearLayout(this);
     root.addView(nav);
-    String[] tabs = {"ภาพรวม", "สลิป", "รายการ", "ตั้งค่า"};
     for (int i = 0; i < 4; i++) {
       int x = i;
-      button(
-          nav,
-          tabs[i],
-          () -> {
-            tab = x;
-            render();
-            scroll.scrollTo(0, 0);
-          });
+      navButtons[i] =
+          button(
+              nav,
+              "",
+              () -> {
+                tab = x;
+                render();
+                scroll.scrollTo(0, 0);
+              });
     }
+    updateNavLabels();
     setContentView(root);
     if (Intent.ACTION_VIEW.equals(getIntent().getAction())) {
       Uri uri = getIntent().getData();
@@ -412,7 +482,10 @@ public class Main extends Activity {
           try {
             status = Sync.run(p);
           } catch (Exception e) {
-            status = "ยังไม่ซิงก์ • ตรวจอินเทอร์เน็ตและการตั้งค่า";
+            status =
+                t(
+                    "ยังไม่ซิงก์ • ตรวจอินเทอร์เน็ตและการตั้งค่า",
+                    "Not synced • Check internet and settings");
           }
           runOnUiThread(
               () -> {
@@ -442,21 +515,27 @@ public class Main extends Activity {
     if (u == null) {
       if (scanning || !p.contains("since")) return;
       if (!canReadGallery(this) && !p.contains("slipFolder")) {
-        scanStatus = "ต้องอนุญาตอ่านรูปหรือเลือกโฟลเดอร์สลิปก่อน";
+        scanStatus =
+            t(
+                "ต้องอนุญาตอ่านรูปหรือเลือกโฟลเดอร์สลิปก่อน",
+                "Allow photo access or select a slip folder first");
         render();
         return;
       }
     }
     SharedPreferences prefs = p;
     scanning = true;
-    scanStatus = "กำลังอ่านรูป…";
+    scanStatus = t("กำลังอ่านรูป…", "Scanning images…");
     render();
     photos.execute(
         () -> {
           try {
             scanStatus = Photos.scan(getApplicationContext(), prefs, u);
           } catch (Exception | LinkageError e) {
-            scanStatus = "อ่านรูปบางรายการไม่ได้ ลองเลือกรูปเอง";
+            scanStatus =
+                t(
+                    "อ่านรูปบางรายการไม่ได้ ลองเลือกรูปเอง",
+                    "Could not read some images. Try picking an image manually.");
           }
           runOnUiThread(
               () -> {
@@ -495,7 +574,7 @@ public class Main extends Activity {
         if (!old.equals(tree.toString())) releaseFolder(old);
         scan(null);
       } catch (SecurityException e) {
-        toast("ให้สิทธิ์อ่านโฟลเดอร์นี้ไม่ได้");
+        toast(t("ให้สิทธิ์อ่านโฟลเดอร์นี้ไม่ได้", "Cannot grant read access to this folder"));
       }
     } else if (r == 1) scan(i.getData());
   }
@@ -519,9 +598,13 @@ public class Main extends Activity {
   void render() {
     if (isDestroyed() || isFinishing()) return;
     heading.setText(
-        getString(R.string.app_name) + "   /   " + member() + (p.contains("sheet") ? " • กลุ่ม" : " • ในเครื่อง"));
+        t("จดกัน", "JotGun")
+            + "   /   "
+            + member()
+            + (p.contains("sheet") ? t(" • กลุ่ม", " • Group") : t(" • ในเครื่อง", " • Local")));
     body.removeAllViews();
-    line(body, status + (syncing ? " • กำลังซิงก์" : ""), 13);
+    String currentStatus = status.isEmpty() ? t("ข้อมูลในเครื่อง", "Local data") : status;
+    line(body, currentStatus + (syncing ? t(" • กำลังซิงก์", " • Syncing") : ""), 13);
     try {
       Map<String, JSONObject> all = new LinkedHashMap<>();
       JSONArray cache = new JSONArray(p.getString("cache", "[]"));
@@ -554,33 +637,46 @@ public class Main extends Activity {
         }
         LinearLayout hero = card();
         style(hero, 0xff153e37);
-        line(hero, "ค่าใช้จ่ายเดือนนี้", 15).setTextColor(0xffccf5af);
+        line(hero, t("ค่าใช้จ่ายเดือนนี้", "This month's expenses"), 15).setTextColor(0xffccf5af);
         line(hero, baht(month), 32).setTextColor(-1);
-        line(hero, "ทุกเดือน   " + baht(total), 16).setTextColor(-1);
+        line(hero, t("ทุกเดือน   ", "All time   ") + baht(total), 16).setTextColor(-1);
         String[] roster = names();
         for (int i = 0; i < roster.length; i++)
           if (!roster[i].isEmpty() || group.costs[i] != 0)
             line(hero, roster[i] + "   " + baht(group.costs[i]), 15).setTextColor(-1);
         LinearLayout d = card();
         List<long[]> transfers = group.transfers();
-        line(d, transfers.isEmpty() ? "ไม่มีเงินค้างกัน" : "แนะนำการคืนเงินสุทธิ", 18);
+        line(
+            d,
+            transfers.isEmpty()
+                ? t("ไม่มีเงินค้างกัน", "All settled up")
+                : t("แนะนำการคืนเงินสุทธิ", "Suggested net settlements"),
+            18);
         for (long[] tr : transfers)
           line(d, roster[(int) tr[0]] + " → " + roster[(int) tr[1]] + "   " + baht(tr[2]), 16);
-        line(d, "ทุกเดือน • รวมรายการรอส่ง " + pending + " รายการ", 13);
-        button(body, "＋ เพิ่มรายการ", () -> edit(new JSONObject()));
+        line(
+            d,
+            t(
+                "ทุกเดือน • รวมรายการรอส่ง " + pending + " รายการ",
+                "All time • " + pending + " pending upload"),
+            13);
+        button(body, t("＋ เพิ่มรายการ", "＋ Add entry"), () -> edit(new JSONObject()));
         button(
             body,
-            "ตรวจสลิปรอยืนยัน  " + inbox.size(),
+            t("ตรวจสลิปรอยืนยัน  ", "Review pending slips  ") + inbox.size(),
             () -> {
               tab = 1;
               render();
             });
       } else if (tab == 1) {
-        line(body, "รอยืนยัน  " + inbox.size() + " รูป", 23);
+        line(
+            body,
+            t("รอยืนยัน  " + inbox.size() + " รูป", "Pending review  " + inbox.size()),
+            23);
         line(body, scanStatus, 13);
         button(
             body,
-            "เลือกรูปสลิป",
+            t("เลือกรูปสลิป", "Pick slip image"),
             () ->
                 startActivityForResult(
                     new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -589,12 +685,14 @@ public class Main extends Activity {
                     1));
         button(
             body,
-            "เปิดตรวจรูปเมื่อเข้าแอป / เพิ่มสิทธิ์",
+            t(
+                "เปิดตรวจรูปเมื่อเข้าแอป / เพิ่มสิทธิ์",
+                "Auto-scan on open / Add photo permission"),
             () ->
                 new AlertDialog.Builder(this)
-                    .setTitle("อ่านรูปในเครื่องตั้งแต่เมื่อไร")
+                    .setTitle(t("อ่านรูปในเครื่องตั้งแต่เมื่อไร", "Scan device photos since"))
                     .setItems(
-                        new String[] {"วันนี้", "ย้อนหลัง 7 วัน"},
+                        new String[] {t("วันนี้", "Today"), t("ย้อนหลัง 7 วัน", "Last 7 days")},
                         (d, i) -> {
                           p.edit()
                               .putLong(
@@ -613,7 +711,9 @@ public class Main extends Activity {
                     .show());
         button(
             body,
-            p.contains("slipFolder") ? "เปลี่ยนโฟลเดอร์สลิป" : "เลือกโฟลเดอร์สลิป เช่น SCB",
+            p.contains("slipFolder")
+                ? t("เปลี่ยนโฟลเดอร์สลิป", "Change slip folder")
+                : t("เลือกโฟลเดอร์สลิป เช่น SCB", "Select slip folder (e.g. SCB)"),
             () ->
                 startActivityForResult(
                     new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -623,16 +723,19 @@ public class Main extends Activity {
                     3));
         line(
             body,
-            "เลือกเฉพาะโฟลเดอร์สลิป • รูปทุกใบในโฟลเดอร์โดยตรงที่อยู่ในช่วงตรวจจะเข้าคิวให้ยืนยัน",
+            t(
+                "เลือกเฉพาะโฟลเดอร์สลิป • รูปทุกใบในโฟลเดอร์โดยตรงที่อยู่ในช่วงตรวจจะเข้าคิวให้ยืนยัน",
+                "Choose a slip folder only • All direct images in range will be queued for review"),
             13);
         if (p.contains("slipFolder")) {
           line(
               body,
-              "โฟลเดอร์ที่เลือก • " + Uri.parse(p.getString("slipFolder", "")).getLastPathSegment(),
+              t("โฟลเดอร์ที่เลือก • ", "Selected folder • ")
+                  + Uri.parse(p.getString("slipFolder", "")).getLastPathSegment(),
               13);
           button(
               body,
-              "ยกเลิกการเลือกโฟลเดอร์",
+              t("ยกเลิกการเลือกโฟลเดอร์", "Clear selected folder"),
               () -> {
                 String old = p.getString("slipFolder", "");
                 p.edit().remove("slipFolder").apply();
@@ -643,7 +746,7 @@ public class Main extends Activity {
         if (p.contains("since")) {
           line(
               body,
-              "เริ่มตรวจ "
+              t("เริ่มตรวจ ", "Scanning since ")
                   + Instant.ofEpochSecond(p.getLong("since", 0))
                       .atZone(ZoneId.systemDefault())
                       .toLocalDate(),
@@ -653,13 +756,17 @@ public class Main extends Activity {
             line(
                 body,
                 canReadGallery(this)
-                    ? "Android ให้ดูเฉพาะรูปที่เลือก • เพิ่มสิทธิ์หรือเลือกโฟลเดอร์สลิป"
-                    : "ไม่มีสิทธิ์คลังรูป • ตรวจได้เฉพาะโฟลเดอร์ที่เลือก",
+                    ? t(
+                        "Android ให้ดูเฉพาะรูปที่เลือก • เพิ่มสิทธิ์หรือเลือกโฟลเดอร์สลิป",
+                        "Android only allows selected photos • Add permission or pick a slip folder")
+                    : t(
+                        "ไม่มีสิทธิ์คลังรูป • ตรวจได้เฉพาะโฟลเดอร์ที่เลือก",
+                        "No gallery permission • Scanning selected folder only"),
                 13);
-          button(body, "ตรวจต่อ", () -> scan(null));
+          button(body, t("ตรวจต่อ", "Scan more"), () -> scan(null));
           button(
               body,
-              "หยุดตรวจอัตโนมัติ",
+              t("หยุดตรวจอัตโนมัติ", "Stop auto-scan"),
               () -> {
                 p.edit().remove("since").apply();
                 render();
@@ -669,12 +776,16 @@ public class Main extends Activity {
           LinearLayout c = card();
           line(
               c,
-              r.optString("bank") + "  " + r.optString("amount") + " บาท   " + r.optString("date"),
+              bankLabel(r.optString("bank"))
+                  + "  "
+                  + r.optString("amount")
+                  + t(" บาท   ", " THB   ")
+                  + r.optString("date"),
               17);
-          button(c, "ตรวจรูปและยืนยัน", () -> edit(r));
+          button(c, t("ตรวจรูปและยืนยัน", "Review & confirm"), () -> edit(r));
           button(
               c,
-              "ข้ามรูปนี้",
+              t("ข้ามรูปนี้", "Skip image"),
               () -> {
                 String id = r.optString("photo");
                 p.edit().putString(id, "").apply();
@@ -684,7 +795,7 @@ public class Main extends Activity {
               });
         }
       } else if (tab == 2) {
-        button(body, "รีเฟรช Google Sheets", this::sync);
+        button(body, t("รีเฟรช Google Sheets", "Refresh Google Sheets"), this::sync);
         for (JSONObject r : rows) {
           String id = r.getString("id");
           LinearLayout c = card();
@@ -694,43 +805,50 @@ public class Main extends Activity {
               r.optString("date")
                   + " • "
                   + r.optString("paid_by")
-                  + " จ่าย • "
+                  + t(" จ่าย • ", " paid • ")
                   + describe(r)
                   + "\n"
                   + r.optString("source")
                   + "   "
-                  + r.optString("payment_method")
+                  + methodLabel(r.optString("payment_method"))
                   + "   "
-                  + r.optString("bank")
-                  + (r.optString("status").equals("void") ? " • ยกเลิก" : ""),
+                  + bankLabel(r.optString("bank"))
+                  + (r.optString("status").equals("void") ? t(" • ยกเลิก", " • Void") : ""),
               14);
           if (p.getBoolean("conflict-" + id, false))
             button(
                 c,
-                "ข้อมูลชนกัน • ตรวจสอบ",
+                t("ข้อมูลชนกัน • ตรวจสอบ", "Conflict • Review"),
                 () ->
                     new AlertDialog.Builder(this)
-                        .setMessage("ทิ้งการแก้ในเครื่องและใช้ข้อมูลล่าสุดจากชีต?")
+                        .setMessage(
+                            t(
+                                "ทิ้งการแก้ในเครื่องและใช้ข้อมูลล่าสุดจากชีต?",
+                                "Discard local edits and use the latest data from Google Sheets?"))
                         .setPositiveButton(
-                            "ใช้ชีต",
+                            t("ใช้ชีต", "Use Sheet"),
                             (d, i) -> {
                               p.edit().remove("out-" + id).remove("conflict-" + id).apply();
                               render();
                             })
-                        .setNegativeButton("กลับ", null)
+                        .setNegativeButton(t("กลับ", "Cancel"), null)
                         .show());
-          else if (p.contains("out-" + id) && p.contains("url")) line(c, "รอส่ง", 13);
-          else button(c, "ดู / แก้ไข", () -> edit(r));
+          else if (p.contains("out-" + id) && p.contains("url"))
+            line(c, t("รอส่ง", "Pending sync"), 13);
+          else button(c, t("ดู / แก้ไข", "View / Edit"), () -> edit(r));
         }
       } else {
-        line(body, "ตั้งค่าเครื่องนี้", 22);
+        line(body, t("ตั้งค่าเครื่องนี้", "Device settings"), 22);
+        button(body, t("ภาษา • ไทย", "Language • English"), this::chooseLanguage);
         boolean groupMode = p.contains("sheet");
         button(
             body,
-            (groupMode ? "จัดการหมวดของกลุ่ม" : "จัดการหมวดส่วนตัว")
+            (groupMode
+                    ? t("จัดการหมวดของกลุ่ม", "Manage group categories")
+                    : t("จัดการหมวดส่วนตัว", "Manage local categories"))
                 + " • "
                 + categories().size()
-                + " หมวด",
+                + t(" หมวด", " items"),
             this::manageCategories);
         if (groupMode) {
           String base = p.getString("groupCategories", null);
@@ -738,18 +856,24 @@ public class Main extends Activity {
           if (!p.getBoolean("categoryApi", base != null)) {
             info =
                 p.contains("categoryApi")
-                    ? "สคริปต์ไม่ส่งหมวด • ให้เจ้าของอัปเดต Code.gs และ Deploy เวอร์ชันใหม่ใน Web"
-                        + " app เดิม"
-                    : "ยังไม่ได้รับหมวด • กดซิงก์อีกครั้ง";
+                    ? t(
+                        "สคริปต์ไม่ส่งหมวด • ให้เจ้าของอัปเดต Code.gs และ Deploy เวอร์ชันใหม่ใน Web"
+                            + " app เดิม",
+                        "Script does not send categories • Owner must update Code.gs and deploy a"
+                            + " new version in the same Web app")
+                    : t("ยังไม่ได้รับหมวด • กดซิงก์อีกครั้ง", "Categories not received yet • Tap Sync again");
           } else if ("[]".equals(base)) {
-            info = "ยังไม่มีหมวดกลาง • สมาชิกคนใดก็ได้เปิดจัดการหมวดของกลุ่มแล้วบันทึก";
+            info =
+                t(
+                    "ยังไม่มีหมวดกลาง • สมาชิกคนใดก็ได้เปิดจัดการหมวดของกลุ่มแล้วบันทึก",
+                    "No shared categories yet • Any member can open group categories and save");
           } else {
             long at = p.getLong("categoriesReceived", 0);
             info =
-                "หมวดกลุ่ม • "
+                t("หมวดกลุ่ม • ", "Group categories • ")
                     + (at == 0
-                        ? "รอซิงก์"
-                        : "รับล่าสุด "
+                        ? t("รอซิงก์", "Pending sync")
+                        : t("รับล่าสุด ", "Last synced ")
                             + new java.text.SimpleDateFormat("dd/MM HH:mm:ss", Locale.US)
                                 .format(new Date(at)))
                     + "\n"
@@ -758,7 +882,7 @@ public class Main extends Activity {
           line(body, info, 14);
           button(
               body,
-              "ซิงก์อีกครั้ง",
+              t("ซิงก์อีกครั้ง", "Sync again"),
               () -> {
                 sync();
                 render();
@@ -766,15 +890,21 @@ public class Main extends Activity {
         }
         line(
             body,
-            groupMode ? "กลุ่ม Google Sheets" : "ใช้ในเครื่อง • รายการส่วนตัวจะไม่ถูกส่งเข้ากลุ่ม",
+            groupMode
+                ? t("กลุ่ม Google Sheets", "Google Sheets group")
+                : t(
+                    "ใช้ในเครื่อง • รายการส่วนตัวจะไม่ถูกส่งเข้ากลุ่ม",
+                    "Local mode • Private entries stay on this device"),
             14);
         if (getSharedPreferences("shared", 0).contains("sheet"))
           button(
               body,
-              groupMode ? "ดูรายการส่วนตัวในเครื่อง" : "กลับเข้ากลุ่ม",
+              groupMode
+                  ? t("ดูรายการส่วนตัวในเครื่อง", "Switch to local entries")
+                  : t("กลับเข้ากลุ่ม", "Back to group"),
               () -> {
                 if (syncing || scanning) {
-                  toast("รอประมวลผลเสร็จก่อน");
+                  toast(t("รอประมวลผลเสร็จก่อน", "Please wait for the current task to finish"));
                   return;
                 }
                 getSharedPreferences("mode", 0).edit().putBoolean("group", !groupMode).commit();
@@ -783,7 +913,7 @@ public class Main extends Activity {
         if (p.contains("sheet"))
           button(
               body,
-              "เปิด Google Sheets",
+              t("เปิด Google Sheets", "Open Google Sheets"),
               () ->
                   startActivity(
                       new Intent(
@@ -792,30 +922,38 @@ public class Main extends Activity {
                               "https://docs.google.com/spreadsheets/d/"
                                   + p.getString("sheet", "")
                                   + "/edit"))));
-        line(body, "สมาชิก " + names().length + " / 5", 18);
+        line(body, t("สมาชิก ", "Members ") + names().length + " / 5", 18);
         for (String name : names()) {
           if (p.getBoolean("owner", false))
-            button(body, "เปลี่ยนชื่อ • " + name, () -> invite(name));
+            button(body, t("เปลี่ยนชื่อ • ", "Rename • ") + name, () -> invite(name));
           else line(body, name, 16);
         }
-        if (!p.contains("sheet")) button(body, "ตั้งชื่อในเครื่อง", this::localNames);
+        if (!p.contains("sheet"))
+          button(body, t("ตั้งชื่อในเครื่อง", "Edit local names"), this::localNames);
         if (p.getBoolean("owner", false))
           button(
               body,
-              names().length == 5 ? "ส่งคำเชิญซ้ำ" : "เชิญสมาชิกด้วย Gmail",
+              names().length == 5
+                  ? t("ส่งคำเชิญซ้ำ", "Resend invite")
+                  : t("เชิญสมาชิกด้วย Gmail", "Invite member via Gmail"),
               () -> invite(""));
-        button(body, "วางลิงก์เชิญ", this::paste);
+        button(body, t("วางลิงก์เชิญ", "Paste invite link"), this::paste);
 
         line(
             body,
-            "รูปอยู่ในเครื่องเท่านั้น • แชร์ข้อมูลรายการผ่านชีตเมื่อเชื่อมต่อแล้ว\n"
-                + "Slip = อ่านสลิป\n"
-                + "App = กรอกเองในแอป\n"
-                + "Sheet = เพิ่มตรงในชีต",
+            t(
+                "รูปอยู่ในเครื่องเท่านั้น • แชร์ข้อมูลรายการผ่านชีตเมื่อเชื่อมต่อแล้ว\n"
+                    + "Slip = อ่านสลิป\n"
+                    + "App = กรอกเองในแอป\n"
+                    + "Sheet = เพิ่มตรงในชีต",
+                "Images stay on this device only • Entries sync via Sheets when linked\n"
+                    + "Slip = Scanned from slip\n"
+                    + "App = Added in app\n"
+                    + "Sheet = Added directly in Sheet"),
             15);
       }
     } catch (Exception e) {
-      line(body, "ตรวจข้อมูลรายการในชีต", 15);
+      line(body, t("ตรวจข้อมูลรายการในชีต", "Check entry data in Google Sheets"), 15);
     }
   }
 
@@ -843,20 +981,32 @@ public class Main extends Activity {
     boolean group = prefs.contains("sheet");
     String base = prefs.getString("groupCategories", null);
     if (group && (base == null || !prefs.getBoolean("categoryApi", true))) {
-      toast("ให้เจ้าของอัปเดต Apps Script แล้วซิงก์อีกครั้ง");
+      toast(
+          t(
+              "ให้เจ้าของอัปเดต Apps Script แล้วซิงก์อีกครั้ง",
+              "Ask the owner to update Apps Script and sync again"));
       return;
     }
     LinearLayout l = col();
     line(
         l,
-        "หนึ่งหมวดต่อบรรทัด • เพิ่ม ลบ หรือเปลี่ยนชื่อได้ รายการที่บันทึกแล้วจะเก็บชื่อเดิม",
+        t(
+            "หนึ่งหมวดต่อบรรทัด • เพิ่ม ลบ หรือเปลี่ยนชื่อได้ รายการที่บันทึกแล้วจะเก็บชื่อเดิม",
+            "One category per line • Add, remove, or rename. Saved entries keep their original"
+                + " name."),
         14);
     EditText input = new EditText(this);
     if (group)
       line(
           l,
-          "สมาชิกทุกคนเพิ่มหมวดได้ • ใช้ร่วมกันสูงสุด 40 หมวด"
-              + ("[]".equals(base) ? "\nบันทึกครั้งแรกเพื่อใช้รายการนี้ทั้งกลุ่ม" : ""),
+          t(
+                  "สมาชิกทุกคนเพิ่มหมวดได้ • ใช้ร่วมกันสูงสุด 40 หมวด",
+                  "Any member can manage categories • Up to 40 shared categories")
+              + ("[]".equals(base)
+                  ? t(
+                      "\nบันทึกครั้งแรกเพื่อใช้รายการนี้ทั้งกลุ่ม",
+                      "\nSave once to share this initial list with the group")
+                  : ""),
           14);
     input.setText(String.join("\n", categories(group ? base : "[]")));
     input.setMinLines(6);
@@ -873,22 +1023,30 @@ public class Main extends Activity {
       if (!old.isEmpty())
         button(
             l,
-            "เพิ่มชื่อหมวดเดิมจากเครื่องนี้เพื่อตรวจก่อนแชร์",
+            t(
+                "เพิ่มชื่อหมวดเดิมจากเครื่องนี้เพื่อตรวจก่อนแชร์",
+                "Import local categories from this device to review"),
             () -> {
               Set<String> merged = new LinkedHashSet<>(Arrays.asList(str(input).split("\n")));
               merged.addAll(old);
               input.setText(String.join("\n", merged));
-              toast("ตรวจชื่อหมวดก่อนบันทึก • ทุกคนในกลุ่มจะเห็นชื่อเหล่านี้");
+              toast(
+                  t(
+                      "ตรวจชื่อหมวดก่อนบันทึก • ทุกคนในกลุ่มจะเห็นชื่อเหล่านี้",
+                      "Review names before saving • Everyone in the group will see them"));
             });
     }
     ScrollView form = new ScrollView(this);
     form.addView(l);
     AlertDialog dialog =
         new AlertDialog.Builder(this)
-            .setTitle(group ? "จัดการหมวดของกลุ่ม" : "จัดการหมวดในเครื่อง")
+            .setTitle(
+                group
+                    ? t("จัดการหมวดของกลุ่ม", "Manage group categories")
+                    : t("จัดการหมวดในเครื่อง", "Manage local categories"))
             .setView(form)
-            .setPositiveButton("บันทึก", null)
-            .setNegativeButton("กลับ", null)
+            .setPositiveButton(t("บันทึก", "Save"), null)
+            .setNegativeButton(t("กลับ", "Cancel"), null)
             .show();
     String[] editingBase = {base};
     String[] initial = {str(input)};
@@ -902,7 +1060,7 @@ public class Main extends Activity {
               editingBase[0] = latest;
               initial[0] = String.join("\n", categories(latest));
               input.setText(initial[0]);
-              toast("อัปเดตหมวดจากกลุ่มแล้ว");
+              toast(t("อัปเดตหมวดจากกลุ่มแล้ว", "Categories updated from group"));
             }
           };
       prefs.registerOnSharedPreferenceChangeListener(listener);
@@ -918,21 +1076,24 @@ public class Main extends Activity {
                 String name = raw.trim();
                 if (name.isEmpty()) continue;
                 if (name.length() > 60 || !unique.add(name)) {
-                  input.setError("กรอกชื่อไม่ซ้ำ ไม่เกิน 60 ตัวอักษร");
+                  input.setError(
+                      t(
+                          "กรอกชื่อไม่ซ้ำ ไม่เกิน 60 ตัวอักษร",
+                          "Enter unique names up to 60 characters"));
                   return;
                 }
               }
               if (unique.isEmpty()) {
-                input.setError("เพิ่มอย่างน้อยหนึ่งหมวด");
+                input.setError(t("เพิ่มอย่างน้อยหนึ่งหมวด", "Add at least one category"));
                 return;
               }
               if (group) {
                 if (unique.size() > 40) {
-                  input.setError("สูงสุด 40 หมวด");
+                  input.setError(t("สูงสุด 40 หมวด", "Maximum 40 categories"));
                   return;
                 }
                 if (syncing) {
-                  toast("กรุณารอซิงก์เสร็จ");
+                  toast(t("กรุณารอซิงก์เสร็จ", "Please wait for sync to finish"));
                   return;
                 }
                 dialog.setCancelable(false);
@@ -949,7 +1110,7 @@ public class Main extends Activity {
                         message = Sync.CategoryResult.UNKNOWN;
                       }
                       Sync.CategoryResult outcome = message;
-                      String result = outcome.message;
+                      String result = outcome.message();
                       runOnUiThread(
                           () -> {
                             syncing = false;
@@ -1013,79 +1174,30 @@ public class Main extends Activity {
         iv.setImageBitmap(
             Photos.decode(this, Uri.fromFile(new File(getFilesDir(), receipt + ".jpg")), 1200));
       } catch (Exception e) {
-        toast("เปิดรูปไม่ได้");
+        toast(t("เปิดรูปไม่ได้", "Unable to open image"));
       }
-      l.addView(iv, -1, dp(300));
-      line(l, "ตรวจยอด วันที่ และธนาคารผู้โอนก่อนบันทึก", 14);
+      l.addView(iv, -1, dp(220));
+      line(
+          l,
+          t("ตรวจยอด วันที่ และธนาคารผู้โอนก่อนบันทึก", "Verify amount, date, and sender bank before saving"),
+          14);
     }
-    Spinner type =
-        select(
-            l,
-            "ประเภท",
-            new String[] {"ค่าใช้จ่าย", "คืนเงิน", "Transfer • โอนให้ตัวเอง"},
-            r.optString("type").equals("transfer")
-                ? "Transfer • โอนให้ตัวเอง"
-                : r.optString("type").equals("settlement") ? "คืนเงิน" : "ค่าใช้จ่าย");
-    EditText title = field(l, "รายการ", r.optString("description", slip ? "โอนเงิน" : "")),
-        amount = field(l, "จำนวนเงิน (บาท)", r.optString("amount")),
-        date = field(l, "วันที่ ค.ศ. YYYY-MM-DD", r.optString("date", LocalDate.now().toString()));
+    EditText title =
+            field(l, t("รายการ", "Description"), r.optString("description", slip ? t("โอนเงิน", "Transfer") : "")),
+        amount = field(l, t("จำนวนเงิน (บาท)", "Amount (THB)"), r.optString("amount"));
     amount.setInputType(8194);
-    button(l, "เลือกวันที่จากปฏิทิน", () -> chooseDate(date));
-    List<String> ids = new ArrayList<>(), labels = new ArrayList<>();
-    String[] roster = names();
-    String previous = r.optString("paid_by", member());
-    boolean wasRepay = r.optString("type").equals("settlement");
-    List<String> participants = Arrays.asList(r.optString("split").split(","));
-    String target = wasRepay ? r.optString("split") : "";
-    ids.addAll(Arrays.asList(roster));
-    labels.addAll(ids);
-    String[] options = labels.toArray(new String[0]);
-    Spinner payer = select(l, "ผู้จ่าย", options, previous);
-    LinearLayout shares = col(), receivers = col();
-    l.addView(shares);
-    l.addView(receivers);
-    line(shares, "เลือกคนรับผิดชอบ • หารเท่ากัน", 15);
-    List<CheckBox> checks = new ArrayList<>();
-    for (String id : ids) {
-      CheckBox box = new CheckBox(this);
-      box.setText(id);
-      box.setChecked(!existing || participants.contains(id));
-      checks.add(box);
-      shares.addView(box);
-    }
-    Spinner receiver =
-        select(
-            receivers,
-            "ผู้รับเงินคืน",
-            options,
-            target.isEmpty()
-                ? options[options.length > 1 && previous.equals(options[0]) ? 1 : 0]
-                : target);
-    LinearLayout self = col();
-    l.addView(self);
-    TextView selfName = line(self, "", 16);
-    line(self, "ย้ายเงินระหว่างบัญชีตัวเอง ไม่รวมในรายจ่ายและยอดค้าง", 14);
-    Runnable updateReceiver =
-        () -> selfName.setText("ผู้รับ • " + payer.getSelectedItem().toString());
-    updateReceiver.run();
-    payer.setOnItemSelectedListener(
-        new AdapterView.OnItemSelectedListener() {
-          public void onNothingSelected(AdapterView<?> parent) {}
-
-          public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-            updateReceiver.run();
-          }
-        });
     EditText destination =
         field(
             l,
-            "ปลายทาง • ชื่อร้านหรือผู้รับ (จำในเครื่องเท่านั้น)",
+            t(
+                "ปลายทาง • ชื่อร้านหรือผู้รับ (จำในเครื่องเท่านั้น)",
+                "Destination • Merchant or recipient (device only)"),
             r.optString("destination", p.getString("dest:" + r.optString("id"), "")));
     List<String> choices = categories();
     choices.add(0, "");
     String current = r.optString("category");
     if (!choices.contains(current)) choices.add(current);
-    Spinner cat = select(l, "หมวด", choices.toArray(new String[0]), current);
+    Spinner cat = select(l, t("หมวด", "Category"), choices.toArray(new String[0]), current);
     TextView hint = line(l, "", 12);
     Runnable suggest =
         () -> {
@@ -1095,8 +1207,12 @@ public class Main extends Activity {
           cat.setSelection(Math.max(0, match));
           hint.setText(
               match > 0
-                  ? "ใช้หมวดล่าสุดของปลายทางนี้ • เปลี่ยนได้"
-                  : "เลือกหมวดเพื่อจำไว้สำหรับปลายทางนี้");
+                  ? t(
+                      "ใช้หมวดล่าสุดของปลายทางนี้ • เปลี่ยนได้",
+                      "Using last category for this destination • Editable")
+                  : t(
+                      "เลือกหมวดเพื่อจำไว้สำหรับปลายทางนี้",
+                      "Select a category to remember for this destination"));
         };
     if (!existing) suggest.run();
     destination.addTextChangedListener(
@@ -1109,8 +1225,82 @@ public class Main extends Activity {
             suggest.run();
           }
         });
+    EditText date =
+        field(
+            l,
+            t("วันที่ ค.ศ. YYYY-MM-DD", "Date (YYYY-MM-DD)"),
+            r.optString("date", LocalDate.now().toString()));
+    button(l, t("เลือกวันที่จากปฏิทิน", "Pick date from calendar"), () -> chooseDate(date));
+    String[] typeOptions = {
+      t("ค่าใช้จ่าย", "Expense"),
+      t("คืนเงิน", "Settlement"),
+      t("Transfer • โอนให้ตัวเอง", "Transfer • Own accounts")
+    };
+    Spinner type =
+        select(
+            l,
+            t("ประเภท", "Type"),
+            typeOptions,
+            r.optString("type").equals("transfer")
+                ? typeOptions[2]
+                : r.optString("type").equals("settlement") ? typeOptions[1] : typeOptions[0]);
+    List<String> ids = new ArrayList<>(), labels = new ArrayList<>();
+    String[] roster = names();
+    String previous = r.optString("paid_by", member());
+    boolean wasRepay = r.optString("type").equals("settlement");
+    List<String> participants = Arrays.asList(r.optString("split").split(","));
+    String target = wasRepay ? r.optString("split") : "";
+    ids.addAll(Arrays.asList(roster));
+    labels.addAll(ids);
+    String[] options = labels.toArray(new String[0]);
+    Spinner payer = select(l, t("ผู้จ่าย", "Paid by"), options, previous);
+    LinearLayout shares = col(), receivers = col();
+    l.addView(shares);
+    l.addView(receivers);
+    line(shares, t("เลือกคนรับผิดชอบ • หารเท่ากัน", "Split equally among"), 15);
+    List<CheckBox> checks = new ArrayList<>();
+    for (String id : ids) {
+      CheckBox box = new CheckBox(this);
+      box.setText(id);
+      box.setChecked(!existing || participants.contains(id));
+      checks.add(box);
+      shares.addView(box);
+    }
+    Spinner receiver =
+        select(
+            receivers,
+            t("ผู้รับเงินคืน", "Paid to"),
+            options,
+            target.isEmpty()
+                ? options[options.length > 1 && previous.equals(options[0]) ? 1 : 0]
+                : target);
+    LinearLayout self = col();
+    l.addView(self);
+    TextView selfName = line(self, "", 16);
+    line(
+        self,
+        t(
+            "ย้ายเงินระหว่างบัญชีตัวเอง ไม่รวมในรายจ่ายและยอดค้าง",
+            "Move money between your own accounts. Excluded from expenses and balances."),
+        14);
+    Runnable updateReceiver =
+        () -> selfName.setText(t("ผู้รับ • ", "Recipient • ") + payer.getSelectedItem().toString());
+    updateReceiver.run();
+    payer.setOnItemSelectedListener(
+        new AdapterView.OnItemSelectedListener() {
+          public void onNothingSelected(AdapterView<?> parent) {}
+
+          public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+            updateReceiver.run();
+          }
+        });
     Spinner method =
-        select(l, "วิธีจ่าย", methods, r.optString("payment_method", slip ? "โอนเงิน" : ""));
+        select(
+            l,
+            t("วิธีจ่าย", "Payment method"),
+            methods,
+            methodLabels(methods),
+            r.optString("payment_method", slip ? "โอนเงิน" : ""));
     int[] priorMethod = {method.getSelectedItemPosition()};
     type.setOnItemSelectedListener(
         new AdapterView.OnItemSelectedListener() {
@@ -1123,7 +1313,8 @@ public class Main extends Activity {
             } else if (!method.isEnabled()) method.setSelection(priorMethod[0]);
             method.setEnabled(pos != 2);
             self.setVisibility(pos == 2 ? View.VISIBLE : View.GONE);
-            if (pos == 2 && str(title).isEmpty()) title.setHint("โอนระหว่างบัญชี");
+            if (pos == 2 && str(title).isEmpty())
+              title.setHint(t("โอนระหว่างบัญชี", "Own-account transfer"));
             else title.setHint("");
             shares.setVisibility(pos == 0 ? View.VISIBLE : View.GONE);
             receivers.setVisibility(pos == 1 ? View.VISIBLE : View.GONE);
@@ -1133,8 +1324,11 @@ public class Main extends Activity {
     Spinner bank =
         select(
             l,
-            slip ? "ธนาคารต้นทาง • ตรวจคำแนะนำจากสลิป" : "ธนาคารต้นทาง",
+            slip
+                ? t("ธนาคารต้นทาง • ตรวจคำแนะนำจากสลิป", "Source bank • Verify slip suggestion")
+                : t("ธนาคารต้นทาง", "Source bank"),
             banks,
+            bankLabels(banks),
             r.optString("bank"));
     method.setOnItemSelectedListener(
         new AdapterView.OnItemSelectedListener() {
@@ -1145,17 +1339,17 @@ public class Main extends Activity {
             if (pos == 1) bank.setSelection(0);
           }
         });
-    EditText note = field(l, "หมายเหตุ", r.optString("note"));
+    EditText note = field(l, t("หมายเหตุ", "Note"), r.optString("note"));
     CheckBox cancel = new CheckBox(this);
-    cancel.setText("ยกเลิกรายการ");
+    cancel.setText(t("ยกเลิกรายการ", "Void entry"));
     cancel.setChecked(r.optString("status").equals("void"));
     if (existing) l.addView(cancel);
     AlertDialog dlg =
         new AlertDialog.Builder(this)
-            .setTitle("ที่มา • " + origin)
+            .setTitle(t("ที่มา • ", "Source • ") + origin)
             .setView(sv)
-            .setPositiveButton("ยืนยัน", null)
-            .setNegativeButton("กลับ", null)
+            .setPositiveButton(t("ยืนยัน", "Confirm"), null)
+            .setNegativeButton(t("กลับ", "Cancel"), null)
             .create();
     dlg.show();
     if (p.contains("sheet")) {
@@ -1172,7 +1366,10 @@ public class Main extends Activity {
               choices.clear();
               choices.addAll(updated);
               setOptions(cat, choices.toArray(new String[0]), selected);
-              hint.setText("อัปเดตหมวดจากกลุ่มแล้ว • ตรวจหมวดก่อนยืนยัน");
+              hint.setText(
+                  t(
+                      "อัปเดตหมวดจากกลุ่มแล้ว • ตรวจหมวดก่อนยืนยัน",
+                      "Categories updated from group • Review before confirming"));
             }
           };
       prefs.registerOnSharedPreferenceChangeListener(listener);
@@ -1187,7 +1384,8 @@ public class Main extends Activity {
                 LocalDate day = LocalDate.parse(str(date));
                 if (day.getYear() < 2000 || day.getYear() > 2100) throw new Exception();
                 boolean selfTransfer = type.getSelectedItemPosition() == 2;
-                if (selfTransfer && str(title).isEmpty()) title.setText("โอนระหว่างบัญชี");
+                if (selfTransfer && str(title).isEmpty())
+                  title.setText(t("โอนระหว่างบัญชี", "Own-account transfer"));
                 if (str(title).isEmpty()
                     || str(title).length() > 200
                     || str(destination).length() > 200
@@ -1195,7 +1393,7 @@ public class Main extends Activity {
                 String id = r.optString("id", UUID.randomUUID().toString());
                 boolean repay = type.getSelectedItemPosition() == 1;
                 if (!Arrays.equals(roster, names())) {
-                  toast("รายชื่อเปลี่ยน กรุณาเปิดรายการใหม่");
+                  toast(t("รายชื่อเปลี่ยน กรุณาเปิดรายการใหม่", "Member list changed. Please reopen this entry."));
                   return;
                 }
                 String paid = ids.get(payer.getSelectedItemPosition()), split = "";
@@ -1203,7 +1401,7 @@ public class Main extends Activity {
                 else if (repay) {
                   split = ids.get(receiver.getSelectedItemPosition());
                   if (split.equals(paid)) {
-                    toast("ผู้รับต้องต่างจากผู้จ่าย");
+                    toast(t("ผู้รับต้องต่างจากผู้จ่าย", "Recipient must differ from payer"));
                     return;
                   }
                 } else {
@@ -1211,7 +1409,7 @@ public class Main extends Activity {
                     if (checks.get(i).isChecked())
                       split += (split.isEmpty() ? "" : ",") + ids.get(i);
                   if (split.isEmpty()) {
-                    toast("เลือกคนรับผิดชอบอย่างน้อย 1 คน");
+                    toast(t("เลือกคนรับผิดชอบอย่างน้อย 1 คน", "Select at least 1 person to split with"));
                     return;
                   }
                 }
@@ -1240,7 +1438,7 @@ public class Main extends Activity {
                         .put("change", UUID.randomUUID().toString());
                 SharedPreferences.Editor e = p.edit().putString("out-" + id, j.toString());
                 if (slip && p.getString(r.optString("photo"), "").isEmpty()) {
-                  toast("สลิปนี้จัดการแล้ว");
+                  toast(t("สลิปนี้จัดการแล้ว", "This slip was already processed"));
                   dlg.dismiss();
                   return;
                 }
@@ -1258,9 +1456,12 @@ public class Main extends Activity {
                 dlg.dismiss();
                 render();
                 sync();
-                toast("บันทึกแล้ว");
+                toast(t("บันทึกแล้ว", "Saved"));
               } catch (Exception ex) {
-                toast("ตรวจชื่อรายการ ยอดเงินและวันที่ ค.ศ. เช่น 2026-10-06");
+                toast(
+                    t(
+                        "ตรวจชื่อรายการ ยอดเงินและวันที่ ค.ศ. เช่น 2026-10-06",
+                        "Check description, amount, and date (e.g. 2026-10-06)"));
               }
             });
   }

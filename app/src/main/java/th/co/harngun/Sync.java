@@ -99,8 +99,13 @@ class Sync {
   static String request(SharedPreferences p, JSONObject request) throws Exception {
     String url = p.getString("url", ""), token = secret(p.getString("key", ""), false);
     JSONObject res = call(url, token, "", request.put("id", p.getString("sheet", "")));
-    if (!res.optBoolean("ok")) return "ไม่สำเร็จ ตรวจชื่อ Gmail และสิทธิ์แชร์ หรือส่งเชิญซ้ำ";
-    return (request.getString("action").equals("invite") ? "ส่งคำเชิญแล้ว • " : "บันทึกชื่อแล้ว • ")
+    if (!res.optBoolean("ok"))
+      return I18n.t(
+          "ไม่สำเร็จ ตรวจชื่อ Gmail และสิทธิ์แชร์ หรือส่งเชิญซ้ำ",
+          "Failed. Check name, Gmail, and sharing permissions, or resend invite.");
+    return (request.getString("action").equals("invite")
+            ? I18n.t("ส่งคำเชิญแล้ว • ", "Invite sent • ")
+            : I18n.t("บันทึกชื่อแล้ว • ", "Name saved • "))
         + run(p);
   }
 
@@ -118,16 +123,29 @@ class Sync {
   }
 
   enum CategoryResult {
-    SAVED("บันทึกหมวดกลุ่มแล้ว"),
-    FULL("รวมแล้วเกิน 40 หมวด • เปิดรายการล่าสุดเพื่อตรวจสอบ"),
-    INVALID("ตรวจชื่อหมวดและจำนวนหมวด"),
-    DENIED("บันทึกหมวดไม่สำเร็จ • ตรวจสิทธิ์และรุ่น Apps Script"),
-    CONFLICT("สมาชิกแก้หมวดไปแล้ว • คัดลอกชื่อที่เพิ่มแล้วเปิดจัดการหมวดอีกครั้ง"),
-    UNKNOWN("ยังยืนยันการบันทึกไม่ได้ • ตรวจอินเทอร์เน็ตแล้วลองอีกครั้ง");
-    final String message;
+    SAVED("บันทึกหมวดกลุ่มแล้ว", "Group categories saved"),
+    FULL(
+        "รวมแล้วเกิน 40 หมวด • เปิดรายการล่าสุดเพื่อตรวจสอบ",
+        "Total exceeds 40 categories • Open the latest list to review"),
+    INVALID("ตรวจชื่อหมวดและจำนวนหมวด", "Check category names and count"),
+    DENIED(
+        "บันทึกหมวดไม่สำเร็จ • ตรวจสิทธิ์และรุ่น Apps Script",
+        "Failed to save categories • Check permissions and Apps Script version"),
+    CONFLICT(
+        "สมาชิกแก้หมวดไปแล้ว • คัดลอกชื่อที่เพิ่มแล้วเปิดจัดการหมวดอีกครั้ง",
+        "Another member updated categories • Copy your additions and reopen category manager"),
+    UNKNOWN(
+        "ยังยืนยันการบันทึกไม่ได้ • ตรวจอินเทอร์เน็ตแล้วลองอีกครั้ง",
+        "Could not confirm save • Check your internet and try again");
+    final String th, en;
 
-    CategoryResult(String message) {
-      this.message = message;
+    CategoryResult(String th, String en) {
+      this.th = th;
+      this.en = en;
+    }
+
+    String message() {
+      return I18n.t(th, en);
     }
   }
 
@@ -171,14 +189,23 @@ class Sync {
     return CategoryResult.CONFLICT;
   }
 
+  static String joinExpired() {
+    return I18n.t(
+        "ลิงก์หมดอายุหรือใช้แล้ว กรุณาขอลิงก์ใหม่",
+        "Invite link expired or already used. Please request a new link.");
+  }
+
   static String join(SharedPreferences p, String url, String code) throws Exception {
     JSONObject res = call(url, "", "", new JSONObject().put("action", "join").put("code", code));
-    if (!res.optBoolean("ok")) return "ลิงก์หมดอายุหรือใช้แล้ว กรุณาขอลิงก์ใหม่";
+    if (!res.optBoolean("ok")) return joinExpired();
     String token = res.getString("token");
     JSONObject list = call(url, token, "", new JSONObject().put("action", "list"));
-    if (!list.optBoolean("ok")) return "ตรวจสิทธิ์ Gmail แล้วขอลิงก์ใหม่";
+    if (!list.optBoolean("ok"))
+      return I18n.t(
+          "ตรวจสิทธิ์ Gmail แล้วขอลิงก์ใหม่", "Check Gmail permissions and request a new link");
     if (!p.getString("sheet", list.getString("id")).equals(list.getString("id")))
-      return "เครื่องนี้เชื่อมกับชีตอื่นแล้ว";
+      return I18n.t(
+          "เครื่องนี้เชื่อมกับชีตอื่นแล้ว", "This device is already linked to another sheet");
     p.edit()
         .putString("url", url)
         .putString("key", secret(token, true))
@@ -199,10 +226,16 @@ class Sync {
         token = secret(p.getString("key", ""), false),
         member = p.getString("member", "");
     JSONObject q = call(url, token, member, new JSONObject().put("action", "list"));
-    if (!q.optBoolean("ok")) return "ตรวจสิทธิ์ Google Sheets หรือขอลิงก์ใหม่จากเจ้าของ";
+    if (!q.optBoolean("ok"))
+      return I18n.t(
+          "ตรวจสิทธิ์ Google Sheets หรือขอลิงก์ใหม่จากเจ้าของ",
+          "Check Google Sheets access or request a new link from the owner");
     String id = q.getString("id");
-    if (!id.equals(p.getString("sheet", id))) return "กรุณาใช้ชีตเดิม";
-    if (!q.has("owner")) return "โปรดใช้สคริปต์รุ่นเชิญทาง Gmail";
+    if (!id.equals(p.getString("sheet", id)))
+      return I18n.t("กรุณาใช้ชีตเดิม", "Please use the original sheet");
+    if (!q.has("owner"))
+      return I18n.t(
+          "โปรดใช้สคริปต์รุ่นเชิญทาง Gmail", "Please use the Gmail-invite script version");
     receiveCategories(p, q);
     JSONArray remote = q.getJSONArray("names");
     JSONArray before = new JSONArray(p.getString("names", "[]"));
@@ -239,11 +272,14 @@ class Sync {
         if (result.optBoolean("ok")) sent = true;
         else if (result.optBoolean("conflict"))
           p.edit().putBoolean("conflict-" + row.getString("id"), true).apply();
-        else return "บันทึกไม่สำเร็จ ตรวจข้อมูลและขนาดชีต";
+        else
+          return I18n.t(
+              "บันทึกไม่สำเร็จ ตรวจข้อมูลและขนาดชีต", "Save failed. Check data and sheet size.");
       }
     if (sent) {
       q = call(url, token, member, new JSONObject().put("action", "list"));
-      if (!q.optBoolean("ok") || !id.equals(q.optString("id"))) return "ตรวจสิทธิ์และชีตปลายทาง";
+      if (!q.optBoolean("ok") || !id.equals(q.optString("id")))
+        return I18n.t("ตรวจสิทธิ์และชีตปลายทาง", "Check permissions and target sheet");
       receiveCategories(p, q);
     }
     JSONArray rows = q.getJSONArray("records");
@@ -263,8 +299,12 @@ class Sync {
     }
     edit.commit();
     return (p.getBoolean("categoryApi", false)
-            ? "เชื่อมต่อแล้ว"
-            : "ซิงก์รายการแล้ว • หมวดต้องอัปเดต Apps Script")
-        + (q.getJSONArray("bad").length() > 0 ? " • ตรวจแถว " + q.getJSONArray("bad") : "");
+            ? I18n.t("เชื่อมต่อแล้ว", "Connected")
+            : I18n.t(
+                "ซิงก์รายการแล้ว • หมวดต้องอัปเดต Apps Script",
+                "Synced • Update Apps Script for shared categories"))
+        + (q.getJSONArray("bad").length() > 0
+            ? I18n.t(" • ตรวจแถว ", " • Check rows ") + q.getJSONArray("bad")
+            : "");
   }
 }

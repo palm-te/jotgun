@@ -210,8 +210,10 @@ class Photos {
     }
     if (images.isEmpty())
       return folderError
-          ? "เปิดโฟลเดอร์ไม่ได้ • เลือกโฟลเดอร์สลิปอีกครั้ง"
-          : "ไม่มีรูปใหม่ที่เข้าถึงได้";
+          ? I18n.t(
+              "เปิดโฟลเดอร์ไม่ได้ • เลือกโฟลเดอร์สลิปอีกครั้ง",
+              "Unable to open folder • Please select the slip folder again")
+          : I18n.t("ไม่มีรูปใหม่ที่เข้าถึงได้", "No new accessible images");
     TessBaseAPI api = new TessBaseAPI();
     try {
       if (!api.init(c.getFilesDir().getPath(), "tha+eng", TessBaseAPI.OEM_LSTM_ONLY))
@@ -258,12 +260,17 @@ class Photos {
         } catch (Exception e) {
           errors++;
         }
-      if (folderError) return "เปิดโฟลเดอร์ไม่ได้ • เลือกโฟลเดอร์สลิปอีกครั้ง";
+      if (folderError)
+        return I18n.t(
+            "เปิดโฟลเดอร์ไม่ได้ • เลือกโฟลเดอร์สลิปอีกครั้ง",
+            "Unable to open folder • Please select the slip folder again");
       if (errors > 0) throw new IOException();
-      return "ตรวจแล้ว "
-          + images.size()
-          + " รูป"
-          + (images.size() == 30 ? " • กดตรวจต่อเพื่ออ่านชุดถัดไป" : "");
+      return I18n.t(
+              "ตรวจแล้ว " + images.size() + " รูป",
+              "Scanned " + images.size() + (images.size() == 1 ? " image" : " images"))
+          + (images.size() == 30
+              ? I18n.t(" • กดตรวจต่อเพื่ออ่านชุดถัดไป", " • Tap Scan more for the next batch")
+              : "");
     } finally {
       api.recycle();
     }
