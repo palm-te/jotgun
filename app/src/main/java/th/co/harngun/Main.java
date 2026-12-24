@@ -131,7 +131,7 @@ public class Main extends Activity {
     }
 
     new AlertDialog.Builder(this)
-        .setTitle("เข้ากลุ่มหารกัน")
+        .setTitle("เข้ากลุ่มจดกัน")
         .setMessage("ยืนยันคำเชิญจากเจ้าของกลุ่มที่คุณรู้จักเพื่อเชื่อมกับ Google Sheets")
         .setPositiveButton(
             "เข้าร่วม",
@@ -158,7 +158,7 @@ public class Main extends Activity {
 
   void paste() {
     LinearLayout l = col();
-    EditText link = field(l, "วางลิงก์จากอีเมลหารกัน", "");
+    EditText link = field(l, "วางลิงก์จากอีเมลเชิญ", "");
     new AlertDialog.Builder(this)
         .setView(l)
         .setPositiveButton("เปิดลิงก์", (d, w) -> accept(Uri.parse(str(link))))
@@ -357,7 +357,7 @@ public class Main extends Activity {
           return insets.consumeSystemWindowInsets();
         });
     root.setBackgroundColor(0xfff3f7f2);
-    heading = line(root, "หารกัน", 22);
+    heading = line(root, getString(R.string.app_name), 22);
     scroll = new ScrollView(this);
     body = col();
     scroll.addView(body);
@@ -519,7 +519,7 @@ public class Main extends Activity {
   void render() {
     if (isDestroyed() || isFinishing()) return;
     heading.setText(
-        "หารกัน   /   " + member() + (p.contains("sheet") ? " • กลุ่ม" : " • ในเครื่อง"));
+        getString(R.string.app_name) + "   /   " + member() + (p.contains("sheet") ? " • กลุ่ม" : " • ในเครื่อง"));
     body.removeAllViews();
     line(body, status + (syncing ? " • กำลังซิงก์" : ""), 13);
     try {

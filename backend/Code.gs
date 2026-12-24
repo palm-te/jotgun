@@ -105,7 +105,7 @@ function deliver(user,ss){
  check(url&&url.endsWith('/exec'),'Deploy Web app ก่อน');
  const code=randomKey();
  props().setProperty('INV_'+user.email,JSON.stringify({code,expires:Date.now()+86400000}));
- MailApp.sendEmail(user.email,'เข้าร่วมกลุ่ม หารกัน','เปิดลิงก์บน Android หลังติดตั้งแอป ห้ามส่งต่อ ใช้ครั้งเดียวภายใน 24 ชั่วโมง\n'+url+'?join='+code+'\n\nเปิด Google Sheets ด้วยบัญชีที่ได้รับเชิญ\n'+ss.getUrl());
+ MailApp.sendEmail(user.email,'เข้าร่วมกลุ่ม จดกัน (JotGun)','เปิดลิงก์บน Android หลังติดตั้งแอป ห้ามส่งต่อ ใช้ครั้งเดียวภายใน 24 ชั่วโมง\n'+url+'?join='+code+'\n\nเปิด Google Sheets ด้วยบัญชีที่ได้รับเชิญ\n'+ss.getUrl());
 }
 function setup(){
  const p=props(),t=sheet(),ss=t.getParent(),owner=Session.getEffectiveUser().getEmail().toLowerCase();
@@ -211,7 +211,7 @@ function doGet(e){
  const id=url.split('/').slice(-2)[0];
  check(/^[\w-]+$/.test(id),'ตรวจ URL');
  const link='intent://join/'+id+'/'+code+'#Intent;scheme=harngun;package=th.co.harngun;end';
- return HtmlService.createHtmlOutput('<meta name="referrer" content="no-referrer"><h2>หารกัน</h2><a target="_blank" href="'+link+'">เปิดแอปเพื่อเข้าร่วม</a><p>ถ้าเบราว์เซอร์ไม่เปิดแอป ให้คัดลอกลิงก์จากอีเมล ไปที่ ตั้งค่า → วางลิงก์เชิญ</p>').addMetaTag('viewport','width=device-width, initial-scale=1')
+ return HtmlService.createHtmlOutput('<meta name="referrer" content="no-referrer"><h2>จดกัน (JotGun)</h2><a target="_blank" href="'+link+'">เปิดแอปเพื่อเข้าร่วม</a><p>ถ้าเบราว์เซอร์ไม่เปิดแอป ให้คัดลอกลิงก์จากอีเมล ไปที่ ตั้งค่า → วางลิงก์เชิญ</p>').addMetaTag('viewport','width=device-width, initial-scale=1')
 }
 
 function webAppUrl(){
