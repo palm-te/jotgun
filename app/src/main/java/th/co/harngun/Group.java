@@ -1,0 +1,36 @@
+package th.co.harngun;
+
+import java.util.*;
+
+final class Group {
+  final List<String> names; Group(String[] values){names=Arrays.asList(values);}
+  final long[] costs = new long[5], net = new long[5];
+
+  void add(long amount,String payer,String split,boolean repayment){
+    int paid=names.indexOf(payer);
+    String[] group=split.split(",");
+    if(paid<0||split.isEmpty()||new HashSet<>(Arrays.asList(group)).size()!=group.length||repayment&&(group.length!=1||payer.equals(split)))throw new IllegalArgumentException();
+    net[paid]+=amount;
+    for(int i=0;i<group.length;i++){
+      int who=names.indexOf(group[i]);
+      if(who<0)throw new IllegalArgumentException();
+      long part=amount/group.length+(i<amount%group.length?1:0);
+      if(!repayment)costs[who]+=part;
+      net[who]-=part;
+    }
+  }
+
+  List<long[]> transfers() {
+    long[] left = net.clone();
+    List<long[]> result = new ArrayList<>();
+    for (int from = 0; from < 5; from++)
+      for (int to = 0; to < 5; to++)
+        if (left[from] < 0 && left[to] > 0) {
+          long amount = Math.min(-left[from], left[to]);
+          result.add(new long[] {from, to, amount});
+          left[from] += amount;
+          left[to] -= amount;
+        }
+    return result;
+  }
+}

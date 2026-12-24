@@ -52,7 +52,12 @@ class Sync {
           c.setDoOutput(true);
           c.setRequestProperty("Content-Type", "application/json");
           try (OutputStream out = c.getOutputStream()) {
-            out.write(q.put("member", member).put("token", token).toString().getBytes(UTF_8));
+            out.write(
+                q.put("schema", 4)
+                    .put("member", member)
+                    .put("token", token)
+                    .toString()
+                    .getBytes(UTF_8));
           }
         }
         int code = c.getResponseCode();
@@ -75,15 +80,71 @@ class Sync {
     throw new IOException();
   }
 
+  static void remap(JSONObject row, JSONArray before, JSONArray after) throws Exception {
+    for (String k : new String[] {"paid_by", "split"}) {
+      String[] parts = row.getString(k).split(",");
+      for (int j = 0; j < parts.length; j++)
+        for (int i = 0; i < before.length(); i++)
+          if (parts[j].equals(before.getString(i))) {
+            parts[j] = after.getString(i);
+            break;
+          }
+      row.put(k, String.join(",", parts));
+    }
+  }
+
+  static String request(SharedPreferences p, JSONObject request) throws Exception {
+    String url = p.getString("url", ""), token = secret(p.getString("key", ""), false);
+    JSONObject res = call(url, token, "", request.put("id", p.getString("sheet", "")));
+    if (!res.optBoolean("ok")) return "ไม่สำเร็จ ตรวจชื่อ Gmail และสิทธิ์แชร์ หรือส่งเชิญซ้ำ";
+    return (request.getString("action").equals("invite") ? "ส่งคำเชิญแล้ว • " : "บันทึกชื่อแล้ว • ")
+        + run(p);
+  }
+
+  static String join(SharedPreferences p, String url, String code) throws Exception {
+    JSONObject res = call(url, "", "", new JSONObject().put("action", "join").put("code", code));
+    if (!res.optBoolean("ok")) return "ลิงก์หมดอายุหรือใช้แล้ว กรุณาขอลิงก์ใหม่";
+    String token = res.getString("token");
+    JSONObject list = call(url, token, "", new JSONObject().put("action", "list"));
+    if (!list.optBoolean("ok")) return "ตรวจสิทธิ์ Gmail แล้วขอลิงก์ใหม่";
+    if (!p.getString("sheet", list.getString("id")).equals(list.getString("id")))
+      return "เครื่องนี้เชื่อมกับชีตอื่นแล้ว";
+    p.edit()
+        .putString("url", url)
+        .putString("key", secret(token, true))
+        .putString("member", res.getString("member"))
+        .putBoolean("linked", true)
+        .commit();
+    return run(p);
+  }
+
   static String run(SharedPreferences p) throws Exception {
     String url = p.getString("url", ""),
         token = secret(p.getString("key", ""), false),
-        member = p.getString("member", "A");
+        member = p.getString("member", "");
     JSONObject q = call(url, token, member, new JSONObject().put("action", "list"));
-    if (!q.optBoolean("ok")) return "ตรวจสอบ URL และรหัสสมาชิก";
+    if (!q.optBoolean("ok")) return "ตรวจสิทธิ์ Google Sheets หรือขอลิงก์ใหม่จากเจ้าของ";
     String id = q.getString("id");
     if (!id.equals(p.getString("sheet", id))) return "กรุณาใช้ชีตเดิม";
-    p.edit().putString("sheet", id).commit();
+    if (!q.has("owner")) return "โปรดใช้สคริปต์รุ่นเชิญทาง Gmail";
+    JSONArray remote = q.getJSONArray("names");
+    JSONArray before = new JSONArray(p.getString("names", "[]"));
+    SharedPreferences.Editor state =
+        p.edit()
+            .putString("sheet", id)
+            .putString("names", remote.toString())
+            .putString("member", q.getString("member"))
+            .putBoolean("owner", q.getBoolean("owner"))
+            .putString("cache", q.getJSONArray("records").toString());
+    if (before.length() > 0 && !before.toString().equals(remote.toString())) {
+      for (String key : p.getAll().keySet())
+        if (key.startsWith("out-")) {
+          JSONObject row = new JSONObject(p.getString(key, ""));
+          remap(row, before, remote);
+          state.putString(key, row.toString());
+        }
+    }
+    state.commit();
     boolean sent = false;
     for (String key : p.getAll().keySet())
       if (key.startsWith("out-")) {

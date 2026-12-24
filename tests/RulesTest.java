@@ -26,8 +26,34 @@ public class RulesTest {
     eq("App", Rules.source("", false));
     eq("1250.50", Rules.amount("จำนวนเงิน 1,250.50 บาท\nค่าธรรมเนียม 0.00"));
     eq("2026-10-06", Rules.date("6 ต.ค. 2569"));
-    eq(51L, Rules.share(101, "HALF"));
-    eq(0L, Rules.share(100, "B"));
+    String[] users = {"ปาล์ม", "เมย์", "ฝน", "โอ๊ต", "อาร์ต"};
+    Group g = new Group(users);
+    g.add(101, "ปาล์ม", "ปาล์ม,เมย์", false);
+    eq(51L, g.costs[0]);
+    eq(50L, g.costs[1]);
+    g.add(50, "เมย์", "ปาล์ม", true);
+    eq(0, g.transfers().size());
+    g.add(10001, "โอ๊ต", "ปาล์ม,ฝน,อาร์ต", false);
+    eq(3334L, g.net[0] * -1);
+    eq(3334L, g.costs[2]);
+    eq(3333L, g.costs[4]);
+    eq(10001L, g.net[3]);
+    eq(3, g.transfers().size());
+    g.add(3333, "อาร์ต", "โอ๊ต", true);
+    eq(0L, g.net[4]);
+    eq(6668L, g.net[3]);
+    for (int mask = 1; mask <= 31; mask++) {
+      String ids = "";
+      for (int i = 0; i < 5; i++)
+        if ((mask & (1 << i)) != 0) ids += (ids.isEmpty() ? "" : ",") + users[i];
+      Group test = new Group(users);
+      test.add(10003, "อาร์ต", ids, false);
+      eq(10003L, java.util.Arrays.stream(test.costs).sum());
+      eq(0L, java.util.Arrays.stream(test.net).sum());
+      for (long[] tr : test.transfers())
+        test.add(tr[2], users[(int) tr[0]], users[(int) tr[1]], true);
+      eq(0, test.transfers().size());
+    }
     System.out.println(count + " passed");
   }
 }

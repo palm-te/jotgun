@@ -22,6 +22,194 @@ public class Main extends Activity {
   static String scanStatus = "", status = "ข้อมูลในเครื่อง";
   SharedPreferences p;
   LinearLayout body;
+  TextView heading;
+
+  String[] names() {
+    try {
+      JSONArray data = new JSONArray(p.getString("names", "[\"ฉัน\",\"เพื่อน\"]"));
+      String[] values = new String[data.length()];
+      for (int i = 0; i < values.length; i++) values[i] = data.getString(i);
+      return values;
+    } catch (Exception ex) {
+      throw new IllegalStateException(ex);
+    }
+  }
+
+  String describe(JSONObject row) {
+    return (row.optString("type").equals("settlement") ? "คืนให้ " : "")
+        + row.optString("split").replace(",", " + ");
+  }
+
+  void task(Callable<String> work) {
+    if (syncing) {
+      toast("รอประมวลผลเสร็จก่อน");
+      return;
+    }
+    syncing = true;
+    network.execute(
+        () -> {
+          try {
+            status = work.call();
+          } catch (Exception e) {
+            status = "เชื่อมต่อไม่สำเร็จ กรุณาตรวจอินเทอร์เน็ตและสิทธิ์";
+          }
+          runOnUiThread(
+              () -> {
+                syncing = false;
+                render();
+                toast(status);
+              });
+        });
+  }
+
+  void invite(String previous) {
+    LinearLayout l = col();
+    boolean adding = previous.isEmpty();
+    EditText name = field(l, "ชื่อสมาชิก", previous);
+    EditText email = adding ? field(l, "Gmail ที่จะได้รับสิทธิ์แก้ไขชีตและลิงก์เข้าแอป", "") : null;
+    if (adding) email.setInputType(33);
+    AlertDialog d =
+        new AlertDialog.Builder(this)
+            .setView(l)
+            .setTitle(adding ? "เชิญสมาชิก / ส่งซ้ำ" : "เปลี่ยนชื่อรวมถึงรายการเดิม")
+            .setPositiveButton(adding ? "แชร์และส่งอีเมล" : "บันทึก", null)
+            .setNegativeButton("กลับ", null)
+            .show();
+    d.getButton(-1)
+        .setOnClickListener(
+            v -> {
+              String n = str(name), address = adding ? str(email).toLowerCase(Locale.ROOT) : "";
+              if (!n.matches("[\\p{L}\\p{M}][\\p{L}\\p{M}\\p{N} ._-]{0,29}")) {
+                name.setError("ใช้ชื่อที่ขึ้นต้นด้วยตัวอักษร ไม่เกิน 30 ตัว");
+                return;
+              }
+              if (adding && !address.matches("[a-z0-9][a-z0-9._+-]*@gmail[.]com")) {
+                email.setError("ตรวจ Gmail");
+                return;
+              }
+              if (syncing) {
+                toast("กรุณารอซิงก์เสร็จ");
+                return;
+              }
+              d.dismiss();
+              task(
+                  () ->
+                      Sync.request(
+                          p,
+                          new JSONObject()
+                              .put("action", adding ? "invite" : "rename")
+                              .put("previous", previous)
+                              .put("name", n)
+                              .put("email", address)));
+            });
+  }
+
+  void accept(Uri uri) {
+    if (uri == null) return;
+    String deployment = "", code = "";
+    if ("harngun".equals(uri.getScheme())
+        && "join".equals(uri.getHost())
+        && uri.getPathSegments().size() == 2) {
+      deployment = uri.getPathSegments().get(0);
+      code = uri.getPathSegments().get(1);
+    } else if ("https".equals(uri.getScheme())
+        && "script.google.com".equals(uri.getHost())
+        && uri.getPath().matches("/macros/s/[a-zA-Z0-9_-]+/exec")) {
+      deployment = uri.getPathSegments().get(2);
+      code = uri.getQueryParameter("join");
+    }
+    if (!deployment.matches("[a-zA-Z0-9_-]+") || code == null || !code.matches("[a-f0-9-]{72}")) {
+      toast("ลิงก์เชิญไม่ถูกต้อง");
+      return;
+    }
+    String url = "https://script.google.com/macros/s/" + deployment + "/exec", ticket = code;
+    if (getSharedPreferences("shared", 0).contains("sheet")
+        && !url.equals(getSharedPreferences("shared", 0).getString("url", ""))) {
+      toast("เชื่อมกับกลุ่มอื่นแล้ว");
+      return;
+    }
+
+    new AlertDialog.Builder(this)
+        .setTitle("เข้ากลุ่มหารกัน")
+        .setMessage("ยืนยันคำเชิญจากเจ้าของกลุ่มที่คุณรู้จักเพื่อเชื่อมกับ Google Sheets")
+        .setPositiveButton(
+            "เข้าร่วม",
+            (d, w) ->
+                task(
+                    () -> {
+                      SharedPreferences shared = getSharedPreferences("shared", 0);
+                      String result = Sync.join(shared, url, ticket);
+                      if (shared.contains("sheet")
+                          && shared.getBoolean("linked", false)
+                          && !result.startsWith("ลิงก์")) {
+                        getSharedPreferences("mode", 0).edit().putBoolean("group", true).apply();
+                        runOnUiThread(
+                            () -> {
+                              p = shared;
+                              render();
+                            });
+                      }
+                      return result;
+                    }))
+        .setNegativeButton("กลับ", null)
+        .show();
+  }
+
+  void paste() {
+    LinearLayout l = col();
+    EditText link = field(l, "วางลิงก์จากอีเมลหารกัน", "");
+    new AlertDialog.Builder(this)
+        .setView(l)
+        .setPositiveButton("เปิดลิงก์", (d, w) -> accept(Uri.parse(str(link))))
+        .setNegativeButton("กลับ", null)
+        .show();
+  }
+
+  void localNames() {
+    LinearLayout l = col();
+    String[] original = names();
+    EditText[] fields = new EditText[5];
+    for (int i = 0; i < 5; i++)
+      fields[i] =
+          field(
+              l, i == 0 ? "ชื่อของฉัน" : "ชื่อเพื่อน " + i, i < original.length ? original[i] : "");
+    ScrollView sv = new ScrollView(this);
+    sv.addView(l);
+    new AlertDialog.Builder(this)
+        .setTitle("ชื่อในเครื่อง")
+        .setView(sv)
+        .setPositiveButton(
+            "บันทึก",
+            (d, w) -> {
+              try {
+                JSONArray next = new JSONArray(), before = new JSONArray(Arrays.asList(original));
+                Set<String> seen = new HashSet<>();
+                for (int i = 0; i < 5; i++) {
+                  String n = str(fields[i]);
+                  if (n.isEmpty() && i >= original.length) continue;
+                  if (!n.matches("[\\p{L}\\p{M}][\\p{L}\\p{M}\\p{N} ._-]{0,29}")
+                      || !seen.add(n.toLowerCase(Locale.ROOT))) throw new Exception();
+                  next.put(n);
+                }
+                SharedPreferences.Editor e = p.edit();
+                for (String k : p.getAll().keySet())
+                  if (k.startsWith("out-")) {
+                    JSONObject r = new JSONObject(p.getString(k, ""));
+                    Sync.remap(r, before, next);
+                    e.putString(k, r.toString());
+                  }
+                e.putString("names", next.toString())
+                    .putString("member", next.getString(0))
+                    .apply();
+                render();
+              } catch (Exception ex) {
+                toast("ตั้งชื่อให้ครบและไม่ซ้ำกัน");
+              }
+            })
+        .setNegativeButton("กลับ", null)
+        .show();
+  }
+
   ScrollView scroll;
   int tab = 0;
   Handler timer = new Handler(Looper.getMainLooper());
@@ -72,7 +260,9 @@ public class Main extends Activity {
     b.setOnClickListener(v -> r.run());
     LinearLayout.LayoutParams lp =
         new LinearLayout.LayoutParams(
-            l.getOrientation() == LinearLayout.HORIZONTAL ? 0 : -1, -2, l.getOrientation() == LinearLayout.HORIZONTAL ? 1 : 0);
+            l.getOrientation() == LinearLayout.HORIZONTAL ? 0 : -1,
+            -2,
+            l.getOrientation() == LinearLayout.HORIZONTAL ? 1 : 0);
     lp.setMargins(4, 7, 4, 7);
     l.addView(b, lp);
   }
@@ -112,7 +302,7 @@ public class Main extends Activity {
   }
 
   String member() {
-    return p.getString("member", "A");
+    return p.getString("member", names()[0]);
   }
 
   void toast(String s) {
@@ -121,7 +311,36 @@ public class Main extends Activity {
 
   public void onCreate(Bundle b) {
     super.onCreate(b);
-    p = getSharedPreferences("ledger", 0);
+    p =
+        getSharedPreferences(
+            getSharedPreferences("mode", 0).getBoolean("group", false) ? "shared" : "ledger", 0);
+    if (!getSharedPreferences("mode", 0).getBoolean("group", false)
+        && !p.getBoolean("namedV4", false)) {
+      try {
+        SharedPreferences.Editor e =
+            p.edit().remove("url").remove("key").remove("member").remove("sheet").remove("cache");
+        String firstName = p.getString("member", "A").equals("B") ? "เพื่อน" : "ฉัน";
+        String otherName = firstName.equals("ฉัน") ? "เพื่อน" : "ฉัน";
+        for (String k : p.getAll().keySet())
+          if (k.startsWith("out-")) {
+            JSONObject row = new JSONObject(p.getString(k, ""));
+            boolean first = row.optString("paid_by").equals("A");
+            String split = row.optString("split");
+            row.put("paid_by", first ? firstName : otherName)
+                .put(
+                    "split",
+                    row.optString("type").equals("settlement")
+                        ? (first ? otherName : firstName)
+                        : split.equals("HALF")
+                            ? firstName + "," + otherName
+                            : split.equals("A") ? firstName : otherName);
+            e.putString(k, row.toString());
+          }
+        e.putBoolean("namedV4", true).commit();
+      } catch (Exception ex) {
+        toast("ตรวจรายการเก่าก่อนใช้งาน");
+      }
+    }
     LinearLayout root = col();
     root.setOnApplyWindowInsetsListener(
         (view, insets) -> {
@@ -133,7 +352,7 @@ public class Main extends Activity {
           return insets.consumeSystemWindowInsets();
         });
     root.setBackgroundColor(0xfff3f7f2);
-    line(root, "หารกัน   /   " + member(), 24);
+    heading = line(root, "หารกัน", 22);
     scroll = new ScrollView(this);
     body = col();
     scroll.addView(body);
@@ -153,6 +372,11 @@ public class Main extends Activity {
           });
     }
     setContentView(root);
+    if (Intent.ACTION_VIEW.equals(getIntent().getAction())) {
+      Uri uri = getIntent().getData();
+      getIntent().setData(null);
+      accept(uri);
+    }
     if (Intent.ACTION_SEND.equals(getIntent().getAction())) {
       Uri u = getIntent().getParcelableExtra(Intent.EXTRA_STREAM);
       if (u != null && "content".equals(u.getScheme())) {
@@ -205,7 +429,9 @@ public class Main extends Activity {
     if (u == null) {
       if (scanning || !p.contains("since")) return;
       if (checkSelfPermission(permission()) != android.content.pm.PackageManager.PERMISSION_GRANTED
-          && (Build.VERSION.SDK_INT < 34 || checkSelfPermission(partial) != android.content.pm.PackageManager.PERMISSION_GRANTED)) {
+          && (Build.VERSION.SDK_INT < 34
+              || checkSelfPermission(partial)
+                  != android.content.pm.PackageManager.PERMISSION_GRANTED)) {
         scanStatus = "ต้องอนุญาตอ่านรูปก่อน";
         return;
       }
@@ -246,6 +472,8 @@ public class Main extends Activity {
 
   void render() {
     if (isDestroyed() || isFinishing()) return;
+    heading.setText(
+        "หารกัน   /   " + member() + (p.contains("sheet") ? " • กลุ่ม" : " • ในเครื่อง"));
     body.removeAllViews();
     line(body, status + (syncing ? " • กำลังซิงก์" : ""), 13);
     try {
@@ -268,37 +496,31 @@ public class Main extends Activity {
       List<JSONObject> rows = new ArrayList<>(all.values());
       rows.sort((a, b) -> b.optString("date").compareTo(a.optString("date")));
       if (tab == 0) {
-        long total = 0, a = 0, debt = 0, month = 0;
+        long total = 0, month = 0;
+        Group group = new Group(names());
         for (JSONObject r : rows) {
           if (r.optString("status").equals("void")) continue;
           long n = cents(r.getString("amount"));
-          boolean payer = r.optString("paid_by").equals("A");
-          if (r.optString("type").equals("settlement")) {
-            debt += payer ? n : -n;
-            continue;
-          }
-          long part = share(n, r.optString("split"));
+          boolean repay = r.optString("type").equals("settlement");
+          group.add(n, r.getString("paid_by"), r.optString("split"), repay);
+          if (repay) continue;
           total += n;
-          a += part;
-          debt += (payer ? n : 0) - part;
           if (r.optString("date").startsWith(YearMonth.now().toString())) month += n;
         }
         LinearLayout hero = card();
         style(hero, 0xff153e37);
         line(hero, "ค่าใช้จ่ายเดือนนี้", 15).setTextColor(0xffccf5af);
         line(hero, baht(month), 32).setTextColor(-1);
-        line(
-                hero,
-                "ทุกเดือน   " + baht(total) + "\nA   " + baht(a) + "     B   " + baht(total - a),
-                15)
-            .setTextColor(-1);
+        line(hero, "ทุกเดือน   " + baht(total), 16).setTextColor(-1);
+        String[] roster = names();
+        for (int i = 0; i < roster.length; i++)
+          if (!roster[i].isEmpty() || group.costs[i] != 0)
+            line(hero, roster[i] + "   " + baht(group.costs[i]), 15).setTextColor(-1);
         LinearLayout d = card();
-        line(
-            d,
-            debt == 0
-                ? "ไม่มีเงินค้างกัน"
-                : (debt > 0 ? "B ต้องคืน A   " : "A ต้องคืน B   ") + baht(Math.abs(debt)),
-            20);
+        List<long[]> transfers = group.transfers();
+        line(d, transfers.isEmpty() ? "ไม่มีเงินค้างกัน" : "แนะนำการคืนเงินสุทธิ", 18);
+        for (long[] tr : transfers)
+          line(d, roster[(int) tr[0]] + " → " + roster[(int) tr[1]] + "   " + baht(tr[2]), 16);
         line(d, "ทุกเดือน • รวมรายการรอส่ง " + pending + " รายการ", 13);
         button(body, "＋ เพิ่มรายการ / คืนเงิน", () -> edit(new JSONObject()));
         button(
@@ -368,7 +590,8 @@ public class Main extends Activity {
               () -> {
                 String id = r.optString("photo");
                 p.edit().putString(id, "").apply();
-                new File(getFilesDir(), id + ".jpg").delete();
+                if (!getSharedPreferences(p.contains("sheet") ? "ledger" : "shared", 0)
+                    .contains(id)) new File(getFilesDir(), id + ".jpg").delete();
                 render();
               });
         }
@@ -384,7 +607,7 @@ public class Main extends Activity {
                   + " • "
                   + r.optString("paid_by")
                   + " จ่าย • "
-                  + (r.optString("type").equals("settlement") ? "คืนเงิน" : r.optString("split"))
+                  + describe(r)
                   + "\n"
                   + r.optString("source")
                   + "   "
@@ -413,6 +636,23 @@ public class Main extends Activity {
         }
       } else {
         line(body, "ตั้งค่าเครื่องนี้", 22);
+        boolean groupMode = p.contains("sheet");
+        line(
+            body,
+            groupMode ? "กลุ่ม Google Sheets" : "ใช้ในเครื่อง • รายการส่วนตัวจะไม่ถูกส่งเข้ากลุ่ม",
+            14);
+        if (getSharedPreferences("shared", 0).contains("sheet"))
+          button(
+              body,
+              groupMode ? "ดูรายการส่วนตัวในเครื่อง" : "กลับเข้ากลุ่ม",
+              () -> {
+                if (syncing || scanning) {
+                  toast("รอประมวลผลเสร็จก่อน");
+                  return;
+                }
+                getSharedPreferences("mode", 0).edit().putBoolean("group", !groupMode).commit();
+                recreate();
+              });
         if (p.contains("sheet"))
           button(
               body,
@@ -425,8 +665,20 @@ public class Main extends Activity {
                               "https://docs.google.com/spreadsheets/d/"
                                   + p.getString("sheet", "")
                                   + "/edit"))));
-        button(body, "สมาชิก " + member() + " • ตั้งค่าการเชื่อมต่อ", this::settings);
-        button(body, "ซิงก์อีกครั้ง", this::sync);
+        line(body, "สมาชิก " + names().length + " / 5", 18);
+        for (String name : names()) {
+          if (p.getBoolean("owner", false))
+            button(body, "เปลี่ยนชื่อ • " + name, () -> invite(name));
+          else line(body, name, 16);
+        }
+        if (!p.contains("sheet")) button(body, "ตั้งชื่อในเครื่อง", this::localNames);
+        if (p.getBoolean("owner", false))
+          button(
+              body,
+              names().length == 5 ? "ส่งคำเชิญซ้ำ" : "เชิญสมาชิกด้วย Gmail",
+              () -> invite(""));
+        button(body, "วางลิงก์เชิญ", this::paste);
+        if (p.contains("sheet")) button(body, "ซิงก์อีกครั้ง", this::sync);
         line(
             body,
             "รูปอยู่ในเครื่องเท่านั้น • แชร์ข้อมูลรายการผ่านชีตเมื่อเชื่อมต่อแล้ว\n"
@@ -438,44 +690,6 @@ public class Main extends Activity {
     } catch (Exception e) {
       line(body, "ตรวจข้อมูลรายการในชีต", 15);
     }
-  }
-
-  void settings() {
-    LinearLayout l = col();
-    Spinner m = select(l, "สมาชิก", new String[] {"A", "B"}, member());
-    EditText url = field(l, "URL ของ Apps Script", p.getString("url", "")),
-        key = field(l, "รหัสสมาชิก • เว้นว่างเพื่อใช้เดิม", "");
-    key.setInputType(129);
-    ScrollView settingsForm = new ScrollView(this);
-    settingsForm.addView(l);
-    new AlertDialog.Builder(this)
-        .setView(settingsForm)
-        .setPositiveButton(
-            "บันทึก",
-            (d, i) -> {
-              try {
-                if (syncing) {
-                  toast("รอซิงก์เสร็จก่อน");
-                  return;
-                }
-                SharedPreferences.Editor e =
-                    p.edit().putString("member", m.getSelectedItem().toString());
-                if (!str(url).isEmpty()) {
-                  if (!str(url).matches("https://script\\.google\\.com/macros/s/[\\w-]+/exec"))
-                    throw new Exception();
-                  if (!str(key).isEmpty()) e.putString("key", Sync.secret(str(key), true));
-                  else if (!str(url).equals(p.getString("url", ""))) throw new Exception();
-                  e.putString("url", str(url));
-                } else e.remove("url").remove("key");
-                e.apply();
-                status = "ข้อมูลในเครื่อง";
-                recreate();
-              } catch (Exception ex) {
-                toast("ตรวจ URL และรหัสสมาชิก");
-              }
-            })
-        .setNegativeButton("กลับ", null)
-        .show();
   }
 
   void edit(JSONObject r) {
@@ -506,13 +720,45 @@ public class Main extends Activity {
         amount = field(l, "จำนวนเงิน (บาท)", r.optString("amount")),
         date = field(l, "วันที่ ค.ศ. YYYY-MM-DD", r.optString("date", LocalDate.now().toString()));
     amount.setInputType(8194);
-    Spinner payer = select(l, "ผู้จ่าย", new String[] {"A", "B"}, r.optString("paid_by", member()));
-    Spinner split =
+    List<String> ids = new ArrayList<>(), labels = new ArrayList<>();
+    String[] roster = names();
+    String previous = r.optString("paid_by", member());
+    boolean wasRepay = r.optString("type").equals("settlement");
+    List<String> participants = Arrays.asList(r.optString("split").split(","));
+    String target = wasRepay ? r.optString("split") : "";
+    ids.addAll(Arrays.asList(roster));
+    labels.addAll(ids);
+    String[] options = labels.toArray(new String[0]);
+    Spinner payer = select(l, "ผู้จ่าย", options, previous);
+    LinearLayout shares = col(), receivers = col();
+    l.addView(shares);
+    l.addView(receivers);
+    line(shares, "เลือกคนรับผิดชอบ • หารเท่ากัน", 15);
+    List<CheckBox> checks = new ArrayList<>();
+    for (String id : ids) {
+      CheckBox box = new CheckBox(this);
+      box.setText(id);
+      box.setChecked(!existing || participants.contains(id));
+      checks.add(box);
+      shares.addView(box);
+    }
+    Spinner receiver =
         select(
-            l,
-            "ของใคร • HALF หารครึ่ง (คืนเงินไม่ใช้ช่องนี้)",
-            new String[] {"HALF", "A", "B"},
-            r.optString("split", "HALF"));
+            receivers,
+            "ผู้รับเงินคืน",
+            options,
+            target.isEmpty()
+                ? options[options.length > 1 && previous.equals(options[0]) ? 1 : 0]
+                : target);
+    type.setOnItemSelectedListener(
+        new AdapterView.OnItemSelectedListener() {
+          public void onNothingSelected(AdapterView<?> parent) {}
+
+          public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+            shares.setVisibility(pos == 0 ? View.VISIBLE : View.GONE);
+            receivers.setVisibility(pos == 1 ? View.VISIBLE : View.GONE);
+          }
+        });
     Spinner method =
         select(l, "วิธีจ่าย", methods, r.optString("payment_method", slip ? "โอนเงิน" : ""));
     Spinner bank =
@@ -556,6 +802,26 @@ public class Main extends Activity {
                     || str(note).length() > 2000) throw new Exception();
                 String id = r.optString("id", UUID.randomUUID().toString());
                 boolean repay = type.getSelectedItemPosition() == 1;
+                if (!Arrays.equals(roster, names())) {
+                  toast("รายชื่อเปลี่ยน กรุณาเปิดรายการใหม่");
+                  return;
+                }
+                String paid = ids.get(payer.getSelectedItemPosition()), split = "";
+                if (repay) {
+                  split = ids.get(receiver.getSelectedItemPosition());
+                  if (split.equals(paid)) {
+                    toast("ผู้รับต้องต่างจากผู้จ่าย");
+                    return;
+                  }
+                } else {
+                  for (int i = 0; i < ids.size(); i++)
+                    if (checks.get(i).isChecked())
+                      split += (split.isEmpty() ? "" : ",") + ids.get(i);
+                  if (split.isEmpty()) {
+                    toast("เลือกคนรับผิดชอบอย่างน้อย 1 คน");
+                    return;
+                  }
+                }
                 JSONObject j =
                     new JSONObject()
                         .put("id", id)
@@ -564,8 +830,8 @@ public class Main extends Activity {
                         .put(
                             "amount",
                             java.math.BigDecimal.valueOf(cents(str(amount)), 2).toPlainString())
-                        .put("paid_by", payer.getSelectedItem())
-                        .put("split", repay ? "" : split.getSelectedItem())
+                        .put("paid_by", paid)
+                        .put("split", split)
                         .put("type", repay ? "settlement" : "expense")
                         .put("category", str(cat))
                         .put("note", str(note))

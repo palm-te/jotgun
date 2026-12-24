@@ -78,10 +78,6 @@ public class Rules {
     return n;
   }
 
-  static long share(long n, String split) {
-    return split.equals("A") ? n : split.equals("HALF") ? (n + 1) / 2 : 0;
-  }
-
   static String amount(String t) {
     Matcher m =
         Pattern.compile("(?<![\\d.,])(?:\\d{1,3}(?:,\\d{3})+|\\d+)\\.\\d{2}(?!\\d)")

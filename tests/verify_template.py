@@ -3,7 +3,7 @@ import json
 import subprocess
 import openpyxl
 
-book = openpyxl.load_workbook("HarnGun-Sample-v2.xlsx")
+book = openpyxl.load_workbook("HarnGun-Sample-v3.xlsx")
 tx = book["Transactions"]
 schema = json.loads(subprocess.check_output([
     "node", "-e",
@@ -19,7 +19,7 @@ for rule in tx.data_validations.dataValidation:
     assert set(rule.formula1.strip('"').split(',')) == set(schema["choices"][name]), name
     seen.add(name)
 assert seen == set(schema["choices"])
-print("All v2 columns and dropdowns match")
+print("All v3 columns and dropdowns match")
 from pathlib import Path
 import re
 rules = Path("app/src/main/java/th/co/harngun/Rules.java").read_text()
