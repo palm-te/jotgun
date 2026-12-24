@@ -4,6 +4,7 @@ import android.content.*;
 import android.graphics.*;
 import android.net.Uri;
 import android.provider.MediaStore;
+import com.googlecode.tesseract.android.ResultIterator;
 import com.googlecode.tesseract.android.TessBaseAPI;
 import java.io.*;
 import java.security.*;
@@ -25,34 +26,90 @@ class Photos {
         });
   }
 
-  // Re-read the pale line between the large heading and amount on portrait ttb slips.
-  static String retryDate(TessBaseAPI api, Bitmap original) {
+  // Search across layouts, then focus on a single line containing a time.
+  static String retryDate(TessBaseAPI api, Bitmap original, String bank) {
     int w = original.getWidth(), h = original.getHeight();
-    if (h < 1.35 * w || h > 2.15 * w || w < 240) return "";
-    Bitmap strip =
+    if (w < 240 || h < 240) return "";
+    int width = Math.min(1600, w * 2);
+    Bitmap top =
         Bitmap.createBitmap(
-            1280, Math.max(1, (int) (1280f * h * .039f / (w * .56f))), Bitmap.Config.ARGB_8888);
+            width,
+            Math.min(1800, Math.max(1, Math.round(width * .5f * h / w))),
+            Bitmap.Config.ARGB_8888);
     Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-    paint.setColorFilter(
-        new ColorMatrixColorFilter(
-            new float[] {
-              .9f, 1.8f, .3f, 0, -510, .9f, 1.8f, .3f, 0, -510, .9f, 1.8f, .3f, 0, -510, 0, 0, 0, 1,
-              0
-            }));
-    new Canvas(strip)
-        .drawBitmap(
-            original,
-            new Rect((int) (w * .22), (int) (h * .322), (int) (w * .78), (int) (h * .361)),
-            new Rect(0, 0, strip.getWidth(), strip.getHeight()),
-            paint);
     try {
+      new Canvas(top)
+          .drawBitmap(
+              original, new Rect(0, 0, w, h / 2), new Rect(0, 0, width, top.getHeight()), paint);
+      api.clear();
+      api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+      api.setImage(top);
+      String text = Objects.toString(api.getUTF8Text(), "");
+      String day = Rules.date(text);
+      if (!day.isEmpty()) return day;
+      if (!text.isEmpty()) {
+        Rect line = timeLine(api);
+        if (line != null) {
+          int pad = line.height();
+          line.inset(-pad, -pad / 2);
+          if (line.intersect(0, 0, width, top.getHeight())) {
+            day = readLine(api, top, line, paint, Math.min(1600, line.width() * 2));
+            if (!day.isEmpty()) return day;
+          }
+        }
+      }
+      // Pale strip between the heading and amount on portrait ttb slips.
+      if ((!bank.isEmpty() && !bank.equals("ttb")) || h < 1.35 * w || h > 2.15 * w) return "";
+      paint.setColorFilter(
+          new ColorMatrixColorFilter(
+              new float[] {
+                .9f, 1.8f, .3f, 0, -510, .9f, 1.8f, .3f, 0, -510, .9f, 1.8f, .3f, 0, -510, 0, 0, 0,
+                1, 0
+              }));
+      return readLine(
+          api,
+          original,
+          new Rect((int) (w * .22), (int) (h * .322), (int) (w * .78), (int) (h * .361)),
+          paint,
+          1280);
+    } finally {
+      api.clear();
+      api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
+      top.recycle();
+    }
+  }
+
+  static Rect timeLine(TessBaseAPI api) {
+    ResultIterator it = api.getResultIterator();
+    if (it == null) return null;
+    int level = TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE;
+    try {
+      it.begin();
+      do {
+        String line = it.getUTF8Text(level);
+        if (line != null && line.matches("(?s).*\\d.*\\d.*\\d{1,2}:\\d{2}.*")) {
+          Rect box = it.getBoundingRect(level);
+          if (box != null && box.width() > box.height() * 3) return box;
+        }
+      } while (it.next(level));
+      return null;
+    } finally {
+      it.delete();
+    }
+  }
+
+  static String readLine(TessBaseAPI api, Bitmap src, Rect area, Paint paint, int width) {
+    int height = Math.max(1, Math.round((float) width * area.height() / area.width()));
+    if (height > 600) return "";
+    Bitmap strip = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+    try {
+      new Canvas(strip).drawBitmap(src, area, new Rect(0, 0, width, height), paint);
       api.clear();
       api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_LINE);
       api.setImage(strip);
       return Rules.date(Objects.toString(api.getUTF8Text(), ""));
     } finally {
       api.clear();
-      api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
       strip.recycle();
     }
   }
@@ -122,7 +179,7 @@ class Photos {
                           || text.matches(
                               "(?is).*(โอน|ธนาคาร|รายการ|พร้อมเพย์|transfer|successful|bank|transaction|amount).*")))) {
                 String day = Rules.date(text);
-                if (day.isEmpty()) day = retryDate(api, b);
+                if (day.isEmpty()) day = retryDate(api, b, bank);
                 File f = new File(c.getFilesDir(), id + ".jpg");
                 try (OutputStream out = new FileOutputStream(f)) {
                   if (!b.compress(Bitmap.CompressFormat.JPEG, 92, out)) throw new IOException();

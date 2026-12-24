@@ -694,6 +694,18 @@ public class Main extends Activity {
   }
 
   List<String> categories() {
+    return categories(p.getString("groupCategories", "[]"));
+  }
+
+  List<String> categories(String base) {
+    try {
+      JSONArray shared = new JSONArray(base);
+      List<String> values = new ArrayList<>();
+      for (int i = 0; i < shared.length(); i++) values.add(shared.getString(i));
+      if (!values.isEmpty()) return values;
+    } catch (JSONException ignored) {
+    }
+
     return new ArrayList<>(
         Arrays.asList(
             p.getString("categories", "อาหาร\nเดินทาง\nของใช้\nที่พัก\nสุขภาพ\nช้อปปิ้ง\nอื่น ๆ")
@@ -701,13 +713,26 @@ public class Main extends Activity {
   }
 
   void manageCategories() {
+    SharedPreferences prefs = p;
+    boolean group = prefs.contains("sheet");
+    String base = prefs.getString("groupCategories", null);
+    if (group && base == null) {
+      toast("ให้เจ้าของอัปเดต Apps Script แล้วซิงก์อีกครั้ง");
+      return;
+    }
     LinearLayout l = col();
     line(
         l,
         "หนึ่งหมวดต่อบรรทัด • เพิ่ม ลบ หรือเปลี่ยนชื่อได้ รายการที่บันทึกแล้วจะเก็บชื่อเดิม",
         14);
     EditText input = new EditText(this);
-    input.setText(String.join("\n", categories()));
+    if (group)
+      line(
+          l,
+          "บันทึกออนไลน์ • ทุกคนใช้ร่วมกัน สูงสุด 40 หมวด"
+              + ("[]".equals(base) ? "\nบันทึกครั้งแรกเพื่อใช้รายการนี้ทั้งกลุ่ม" : ""),
+          14);
+    input.setText(String.join("\n", categories(group ? base : "[]")));
     input.setMinLines(6);
     input.setGravity(Gravity.TOP);
     l.addView(input, -1, -2);
@@ -715,7 +740,7 @@ public class Main extends Activity {
     form.addView(l);
     AlertDialog dialog =
         new AlertDialog.Builder(this)
-            .setTitle("จัดการหมวดในเครื่อง")
+            .setTitle(group ? "จัดการหมวดของกลุ่ม" : "จัดการหมวดในเครื่อง")
             .setView(form)
             .setPositiveButton("บันทึก", null)
             .setNegativeButton("กลับ", null)
@@ -735,6 +760,19 @@ public class Main extends Activity {
               }
               if (unique.isEmpty()) {
                 input.setError("เพิ่มอย่างน้อยหนึ่งหมวด");
+                return;
+              }
+              if (group) {
+                if (unique.size() > 40) {
+                  input.setError("สูงสุด 40 หมวด");
+                  return;
+                }
+                if (syncing) {
+                  toast("กรุณารอซิงก์เสร็จ");
+                  return;
+                }
+                dialog.dismiss();
+                task(() -> Sync.saveCategories(prefs, base, new JSONArray(unique)));
                 return;
               }
               SharedPreferences.Editor edit =
@@ -840,6 +878,39 @@ public class Main extends Activity {
             updateReceiver.run();
           }
         });
+    EditText destination =
+        field(
+            l,
+            "ปลายทาง • ชื่อร้านหรือผู้รับ (จำในเครื่องเท่านั้น)",
+            r.optString("destination", p.getString("dest:" + r.optString("id"), "")));
+    List<String> choices = categories();
+    choices.add(0, "");
+    String current = r.optString("category");
+    if (!choices.contains(current)) choices.add(current);
+    Spinner cat = select(l, "หมวด", choices.toArray(new String[0]), current);
+    TextView hint = line(l, "", 12);
+    Runnable suggest =
+        () -> {
+          String key = destinationKey(str(destination));
+          String saved = key.isEmpty() ? "" : p.getString("defaultCat:" + key, "");
+          int match = choices.indexOf(saved);
+          cat.setSelection(Math.max(0, match));
+          hint.setText(
+              match > 0
+                  ? "ใช้หมวดล่าสุดของปลายทางนี้ • เปลี่ยนได้"
+                  : "เลือกหมวดเพื่อจำไว้สำหรับปลายทางนี้");
+        };
+    if (!existing) suggest.run();
+    destination.addTextChangedListener(
+        new android.text.TextWatcher() {
+          public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+          public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+          public void afterTextChanged(android.text.Editable value) {
+            suggest.run();
+          }
+        });
     Spinner method =
         select(l, "วิธีจ่าย", methods, r.optString("payment_method", slip ? "โอนเงิน" : ""));
     int[] priorMethod = {method.getSelectedItemPosition()};
@@ -874,39 +945,6 @@ public class Main extends Activity {
           public void onItemSelected(AdapterView<?> v, View child, int pos, long id) {
             bank.setEnabled(pos != 1);
             if (pos == 1) bank.setSelection(0);
-          }
-        });
-    EditText destination =
-        field(
-            l,
-            "ปลายทาง • ชื่อร้านหรือผู้รับ (จำในเครื่องเท่านั้น)",
-            r.optString("destination", p.getString("dest:" + r.optString("id"), "")));
-    List<String> choices = categories();
-    choices.add(0, "");
-    String current = r.optString("category");
-    if (!choices.contains(current)) choices.add(current);
-    Spinner cat = select(l, "หมวด", choices.toArray(new String[0]), current);
-    TextView hint = line(l, "", 12);
-    Runnable suggest =
-        () -> {
-          String key = destinationKey(str(destination));
-          String saved = key.isEmpty() ? "" : p.getString("defaultCat:" + key, "");
-          int match = choices.indexOf(saved);
-          cat.setSelection(Math.max(0, match));
-          hint.setText(
-              match > 0
-                  ? "ใช้หมวดล่าสุดของปลายทางนี้ • เปลี่ยนได้"
-                  : "เลือกหมวดเพื่อจำไว้สำหรับปลายทางนี้");
-        };
-    if (!existing) suggest.run();
-    destination.addTextChangedListener(
-        new android.text.TextWatcher() {
-          public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-
-          public void onTextChanged(CharSequence s, int start, int before, int count) {}
-
-          public void afterTextChanged(android.text.Editable value) {
-            suggest.run();
           }
         });
     EditText note = field(l, "หมายเหตุ", r.optString("note"));

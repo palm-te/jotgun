@@ -168,6 +168,16 @@ function exchange(list,code){
  }
  throw Error('หมดอายุ')
 }
+function saveCategories(p,key,q){
+ const current=JSON.parse(p.getProperty(key)||'[]');
+ const names=q.categories;
+ if(!Array.isArray(names)||!names.length||names.length>40||
+    names.some(n=>typeof n!=='string'||!n||n!==n.trim()||n.length>60||/[\x00-\x1f]/.test(n))||
+    new Set(names).size!==names.length)return {invalid:true};
+ if(JSON.stringify(current)!==JSON.stringify(q.base))return {conflict:true,categories:current};
+ p.setProperty(key,JSON.stringify(names));
+ return {ok:true,categories:names}
+}
 function handle(q){
  check(q.schema===4,'อัปเดตแอป');
  const list=members(),p=props();
@@ -176,11 +186,13 @@ function handle(q){
  check(user,'ตรวจสิทธิ์');
  const t=sheet(),ss=t.getParent(),id=ss.getId(),owner=user===list[0];
  if(!owner)check(ss.getEditors().some(x=>x.getEmail().toLowerCase()===user.email),'ไม่มีสิทธิ์แก้ไข');
+ const categoryKey='CATEGORIES_'+id;
  if(q.action==='list'){
   const data=read(t,list.map(x=>x.name));
-  return {ok:true,id,owner,member:user.name,names:data.names,records:q.supportsTransfer?data.list:data.list.filter(r=>r.type!=='transfer'),bad:data.bad}
+  return {ok:true,id,owner,categories:JSON.parse(p.getProperty(categoryKey)||'[]'),member:user.name,names:data.names,records:q.supportsTransfer?data.list:data.list.filter(r=>r.type!=='transfer'),bad:data.bad}
  }
  check(q.id===id,'ตรวจไฟล์ปลายทาง');
+ if(q.action==='categories')return saveCategories(p,categoryKey,q);
  if(q.action==='save')return save(t,read(t),q.record,q.base);
  check(owner,'เฉพาะเจ้าของ');
  if(q.action==='invite')return invite(ss,list,q);

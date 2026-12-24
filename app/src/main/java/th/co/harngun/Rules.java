@@ -26,17 +26,17 @@ public class Rules {
   };
   static final String[] aliases = {
     "",
-    "กสิกรไทย|kasikorn|kbank|k\\s*plus",
+    "กสิกร(?:ไทย)?|kasikorn|kbank|k\\s*plus",
     "ไทยพาณิชย์|siam commercial|scb",
     "กรุงไทย|krungthai|krung thai|ktb",
     "ธนาคารกรุงเทพ|bangkok bank|bbl",
     "กรุงศรี|krungsri|bay",
-    "ทหารไทยธนชาต|ทีทีบี|ttb",
-    "ออมสิน|gsb",
-    "ธ\\.?ก\\.?ส\\.?|baac",
+    "ทหารไทยธนชาต|ทีทีบี|t[ ]*t[ ]*b",
+    "ออมสิน|gsb|my[ ]*mo|government savings bank",
+    "ธ[. ]*ก[. ]*[สศ]\\.?|baac|ธนาคารเพื่อการเกษตร",
     "ยูโอบี|uob",
     "ซีไอเอ็มบี|cimb",
-    "เกียรตินาคิน|kkp"
+    "เกียรตินาคิน|kiatnakin|kkp"
   };
 
   static String bank(String raw) {
@@ -93,6 +93,23 @@ public class Rules {
   static String date(String raw) {
     String t = raw.replaceAll("[\\u200B-\\u200D\\uFEFF]", "").replace('\u00a0', ' ');
     for (int i = 0; i < 10; i++) t = t.replace((char) ('๐' + i), (char) ('0' + i));
+    Matcher english =
+        Pattern.compile(
+                "(?i)(?<!\\d)(\\d{1,2})["
+                    + " .-]*(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)["
+                    + " .-]*(\\d{4})(?!\\d)")
+            .matcher(t);
+    StringBuffer normalized = new StringBuffer();
+    while (english.find()) {
+      int month =
+          "janfebmaraprmayjunjulaugsepoctnovdec"
+                      .indexOf(english.group(2).substring(0, 3).toLowerCase(Locale.ROOT))
+                  / 3
+              + 1;
+      english.appendReplacement(
+          normalized, english.group(1) + "/" + month + "/" + english.group(3));
+    }
+    t = english.appendTail(normalized).toString();
     String[] months = "มค กพ มีค เมย พค มิย กค สค กย ตค พย ธค".split(" ");
     String[] full =
         "มกราคม กุมภาพันธ์ มีนาคม เมษายน พฤษภาคม มิถุนายน กรกฎาคม สิงหาคม กันยายน ตุลาคม พฤศจิกายน ธันวาคม"

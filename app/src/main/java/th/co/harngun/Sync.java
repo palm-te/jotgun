@@ -102,6 +102,38 @@ class Sync {
         + run(p);
   }
 
+  static void cacheCategories(SharedPreferences p, JSONArray names) throws Exception {
+    SharedPreferences.Editor edit = p.edit().putString("groupCategories", names.toString());
+    if (names.length() > 0) {
+      java.util.Set<String> valid = new java.util.HashSet<>();
+      for (int i = 0; i < names.length(); i++) valid.add(names.getString(i));
+      for (String key : p.getAll().keySet())
+        if (key.startsWith("defaultCat:") && !valid.contains(p.getString(key, "")))
+          edit.remove(key);
+    }
+    edit.apply();
+  }
+
+  static String saveCategories(SharedPreferences p, String base, JSONArray names) throws Exception {
+    JSONObject result =
+        call(
+            p.getString("url", ""),
+            secret(p.getString("key", ""), false),
+            "",
+            new JSONObject()
+                .put("action", "categories")
+                .put("id", p.getString("sheet", ""))
+                .put("base", new JSONArray(base))
+                .put("categories", names));
+    if (result.optBoolean("invalid")) return "ตรวจชื่อหมวดและจำนวนหมวด";
+    if (!result.optBoolean("ok") && !result.optBoolean("conflict"))
+      return "บันทึกหมวดไม่สำเร็จ • ตรวจสิทธิ์และรุ่น Apps Script";
+    cacheCategories(p, result.getJSONArray("categories"));
+    return result.optBoolean("conflict")
+        ? "สมาชิกแก้หมวดไปแล้ว • เปิดจัดการหมวดอีกครั้ง"
+        : "บันทึกหมวดกลุ่มแล้ว";
+  }
+
   static String join(SharedPreferences p, String url, String code) throws Exception {
     JSONObject res = call(url, "", "", new JSONObject().put("action", "join").put("code", code));
     if (!res.optBoolean("ok")) return "ลิงก์หมดอายุหรือใช้แล้ว กรุณาขอลิงก์ใหม่";
@@ -128,6 +160,8 @@ class Sync {
     String id = q.getString("id");
     if (!id.equals(p.getString("sheet", id))) return "กรุณาใช้ชีตเดิม";
     if (!q.has("owner")) return "โปรดใช้สคริปต์รุ่นเชิญทาง Gmail";
+    if (q.has("categories")) cacheCategories(p, q.getJSONArray("categories"));
+    else p.edit().remove("groupCategories").apply();
     JSONArray remote = q.getJSONArray("names");
     JSONArray before = new JSONArray(p.getString("names", "[]"));
     SharedPreferences.Editor state =

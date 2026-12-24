@@ -9,6 +9,17 @@ public class RulesTest {
   }
 
   public static void main(String[] args) {
+    eq("SCB", Rules.bank("SCB EASY"));
+    eq("ttb", Rules.bank("T T B"));
+    eq("KTB", Rules.bank("Krungthai NEXT"));
+    eq("KBank", Rules.bank("K PLUS"));
+    eq("KKP", Rules.bank("Kiatnakin Phatra"));
+    eq("BAAC", Rules.bank("ธ.ก.ส."));
+    eq("BAAC", Rules.bank("ธกศ"));
+    eq("GSB", Rules.bank("MyMo"));
+    eq("2026-12-17", Rules.date("17 Dec 2026 09:29"));
+    eq("2026-09-07", Rules.date("7-September-2026"));
+    eq("", Rules.date("31 Apr 2026"));
     eq("KBank", Rules.bank("จาก ธนาคารกสิกรไทย\nถึง ธนาคารกรุงไทย"));
     eq("SCB", Rules.bank("From: SCB\nTo: KBank"));
     eq("", Rules.bank("Transfer successful\nTo: SCB"));
