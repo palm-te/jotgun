@@ -1,5 +1,7 @@
 package th.co.harngun;
 
+import static java.util.Arrays.asList;
+
 public class RulesTest {
   static int count;
 
@@ -9,6 +11,25 @@ public class RulesTest {
   }
 
   public static void main(String[] args) {
+    eq(
+        asList("อาหาร", "รถ", "บ้าน"),
+        Group.mergeAdditions(asList("อาหาร"), asList("อาหาร", "บ้าน"), asList("อาหาร", "รถ")));
+    eq(
+        asList("อาหาร", "บ้าน", "รถ"),
+        Group.mergeAdditions(asList("อาหาร"), asList("อาหาร", "รถ"), asList("อาหาร", "บ้าน")));
+    eq(
+        asList("อาหาร", "รถ"),
+        Group.mergeAdditions(asList("อาหาร"), asList("อาหาร", "รถ"), asList("อาหาร", "รถ")));
+    eq(asList("รถ", "บ้าน"), Group.mergeAdditions(asList(), asList("บ้าน"), asList("รถ")));
+    eq(
+        asList("รถ", "บ้าน"),
+        Group.mergeAdditions(asList("อาหาร"), asList("อาหาร", "บ้าน"), asList("รถ")));
+    eq(true, Group.mergeAdditions(asList("อาหาร"), asList("บ้าน"), asList("รถ")) == null);
+    eq(
+        true,
+        Group.mergeAdditions(
+                asList("รถ", "บ้าน"), asList("บ้าน", "รถ"), asList("รถ", "บ้าน", "อาหาร"))
+            == null);
     for (String time : new String[] {"9:14 AM", "4:26 PM", "4:28 PM"})
       eq("2026-12-22", Rules.date("Payment successful\n22 Dec 26, " + time));
     eq("2026-12-22", Rules.date("22DEC26"));

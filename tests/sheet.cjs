@@ -76,6 +76,21 @@ assert.throws(()=>ctx.handle({...memberRequest,id:'wrong'}));
 assert.throws(()=>ctx.handle({...memberRequest,token:'wrong'}));
 assert.ok(ctx.handle({...ownerRequest,action:'categories',base:memberRequest.categories,categories:['รถ']}).ok);
 assert.equal(ctx.handle({...memberRequest,action:'list'}).categories.join(','),'รถ');
+// Both devices start with the same snapshot. A stale save must return the
+// current list so an add-only client can retry with that exact base.
+for(const [first,second] of [[memberRequest,ownerRequest],[ownerRequest,memberRequest]]){
+ const read=user=>ctx.handle({...user,action:'list'}).categories;
+ const update=(user,base,categories)=>ctx.handle({...user,action:'categories',base,categories});
+ const base=read(first);
+ const a='หมวด'+base.length, b=a+'ใหม่';
+ assert.ok(update(first,base,[...base,a]).ok);
+ const stale=update(second,base,[...base,b]);
+ assert.ok(stale.conflict);
+ assert.equal(stale.categories.at(-1),a);
+ assert.ok(update(second,stale.categories,[...stale.categories,b]).ok);
+ for(const user of [first,second])assert.deepEqual([...read(user)],[...base,a,b]);
+}
+console.log('Owner and member converge after simultaneous additions in either order');
 parent.getEditors=()=>[];
 assert.throws(()=>ctx.handle(memberRequest));
 console.log('Shared categories, stale edits, access and validation passed');

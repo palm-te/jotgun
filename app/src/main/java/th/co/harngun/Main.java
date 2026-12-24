@@ -288,14 +288,18 @@ public class Main extends Activity {
 
   Spinner select(LinearLayout l, String title, String[] options, String current) {
     line(l, title, 14);
+    Spinner s = new Spinner(this);
+    setOptions(s, options, current);
+    l.addView(s, -1, dp(48));
+    return s;
+  }
+
+  void setOptions(Spinner s, String[] options, String current) {
     String[] labels = options.clone();
     for (int i = 0; i < labels.length; i++) if (labels[i].isEmpty()) labels[i] = "— ไม่ระบุ —";
-    Spinner s = new Spinner(this);
     s.setAdapter(
         new ArrayAdapter<String>(this, android.R.layout.simple_spinner_dropdown_item, labels));
     s.setSelection(Math.max(0, Arrays.asList(options).indexOf(current)));
-    l.addView(s, -1, dp(48));
-    return s;
   }
 
   String str(EditText e) {
@@ -720,8 +724,46 @@ public class Main extends Activity {
         }
       } else {
         line(body, "ตั้งค่าเครื่องนี้", 22);
-        button(body, "จัดการหมวด • " + categories().size() + " หมวด", this::manageCategories);
         boolean groupMode = p.contains("sheet");
+        button(
+            body,
+            (groupMode ? "จัดการหมวดของกลุ่ม" : "จัดการหมวดส่วนตัว")
+                + " • "
+                + categories().size()
+                + " หมวด",
+            this::manageCategories);
+        if (groupMode) {
+          String base = p.getString("groupCategories", null);
+          String info;
+          if (!p.getBoolean("categoryApi", base != null)) {
+            info =
+                p.contains("categoryApi")
+                    ? "สคริปต์ไม่ส่งหมวด • ให้เจ้าของอัปเดต Code.gs และ Deploy เวอร์ชันใหม่ใน Web"
+                        + " app เดิม"
+                    : "ยังไม่ได้รับหมวด • กดซิงก์อีกครั้ง";
+          } else if ("[]".equals(base)) {
+            info = "ยังไม่มีหมวดกลาง • สมาชิกคนใดก็ได้เปิดจัดการหมวดของกลุ่มแล้วบันทึก";
+          } else {
+            long at = p.getLong("categoriesReceived", 0);
+            info =
+                "หมวดกลุ่ม • "
+                    + (at == 0
+                        ? "รอซิงก์"
+                        : "รับล่าสุด "
+                            + new java.text.SimpleDateFormat("dd/MM HH:mm:ss", Locale.US)
+                                .format(new Date(at)))
+                    + "\n"
+                    + String.join(" • ", categories());
+          }
+          line(body, info, 14);
+          button(
+              body,
+              "ซิงก์อีกครั้ง",
+              () -> {
+                sync();
+                render();
+              });
+        }
         line(
             body,
             groupMode ? "กลุ่ม Google Sheets" : "ใช้ในเครื่อง • รายการส่วนตัวจะไม่ถูกส่งเข้ากลุ่ม",
@@ -763,7 +805,7 @@ public class Main extends Activity {
               names().length == 5 ? "ส่งคำเชิญซ้ำ" : "เชิญสมาชิกด้วย Gmail",
               () -> invite(""));
         button(body, "วางลิงก์เชิญ", this::paste);
-        if (p.contains("sheet")) button(body, "ซิงก์อีกครั้ง", this::sync);
+
         line(
             body,
             "รูปอยู่ในเครื่องเท่านั้น • แชร์ข้อมูลรายการผ่านชีตเมื่อเชื่อมต่อแล้ว\n"
@@ -800,7 +842,7 @@ public class Main extends Activity {
     SharedPreferences prefs = p;
     boolean group = prefs.contains("sheet");
     String base = prefs.getString("groupCategories", null);
-    if (group && base == null) {
+    if (group && (base == null || !prefs.getBoolean("categoryApi", true))) {
       toast("ให้เจ้าของอัปเดต Apps Script แล้วซิงก์อีกครั้ง");
       return;
     }
@@ -813,13 +855,32 @@ public class Main extends Activity {
     if (group)
       line(
           l,
-          "บันทึกออนไลน์ • ทุกคนใช้ร่วมกัน สูงสุด 40 หมวด"
+          "สมาชิกทุกคนเพิ่มหมวดได้ • ใช้ร่วมกันสูงสุด 40 หมวด"
               + ("[]".equals(base) ? "\nบันทึกครั้งแรกเพื่อใช้รายการนี้ทั้งกลุ่ม" : ""),
           14);
     input.setText(String.join("\n", categories(group ? base : "[]")));
     input.setMinLines(6);
     input.setGravity(Gravity.TOP);
     l.addView(input, -1, -2);
+    if (group) {
+      Set<String> old = new LinkedHashSet<>();
+      for (SharedPreferences source :
+          new SharedPreferences[] {prefs, getSharedPreferences("ledger", 0)}) {
+        String local = source.getString("categories", "");
+        if (!local.isEmpty()) old.addAll(Arrays.asList(local.split("\n")));
+      }
+      old.removeAll(categories(base));
+      if (!old.isEmpty())
+        button(
+            l,
+            "เพิ่มชื่อหมวดเดิมจากเครื่องนี้เพื่อตรวจก่อนแชร์",
+            () -> {
+              Set<String> merged = new LinkedHashSet<>(Arrays.asList(str(input).split("\n")));
+              merged.addAll(old);
+              input.setText(String.join("\n", merged));
+              toast("ตรวจชื่อหมวดก่อนบันทึก • ทุกคนในกลุ่มจะเห็นชื่อเหล่านี้");
+            });
+    }
     ScrollView form = new ScrollView(this);
     form.addView(l);
     AlertDialog dialog =
@@ -829,6 +890,25 @@ public class Main extends Activity {
             .setPositiveButton("บันทึก", null)
             .setNegativeButton("กลับ", null)
             .show();
+    String[] editingBase = {base};
+    String[] initial = {str(input)};
+    if (group) {
+      SharedPreferences.OnSharedPreferenceChangeListener listener =
+          (source, key) -> {
+            if (!"groupCategories".equals(key) || !dialog.isShowing() || !input.isEnabled()) return;
+            String latest = prefs.getString("groupCategories", null);
+            if (latest == null || latest.equals(editingBase[0])) return;
+            if (str(input).equals(initial[0])) {
+              editingBase[0] = latest;
+              initial[0] = String.join("\n", categories(latest));
+              input.setText(initial[0]);
+              toast("อัปเดตหมวดจากกลุ่มแล้ว");
+            }
+          };
+      prefs.registerOnSharedPreferenceChangeListener(listener);
+      dialog.setOnDismissListener(d -> prefs.unregisterOnSharedPreferenceChangeListener(listener));
+      listener.onSharedPreferenceChanged(prefs, "groupCategories");
+    }
     dialog
         .getButton(-1)
         .setOnClickListener(
@@ -855,8 +935,42 @@ public class Main extends Activity {
                   toast("กรุณารอซิงก์เสร็จ");
                   return;
                 }
-                dialog.dismiss();
-                task(() -> Sync.saveCategories(prefs, base, new JSONArray(unique)));
+                dialog.setCancelable(false);
+                dialog.getButton(-1).setEnabled(false);
+                dialog.getButton(-2).setEnabled(false);
+                input.setEnabled(false);
+                syncing = true;
+                network.execute(
+                    () -> {
+                      Sync.CategoryResult message;
+                      try {
+                        message = Sync.saveCategories(prefs, editingBase[0], new JSONArray(unique));
+                      } catch (Exception ex) {
+                        message = Sync.CategoryResult.UNKNOWN;
+                      }
+                      Sync.CategoryResult outcome = message;
+                      String result = outcome.message;
+                      runOnUiThread(
+                          () -> {
+                            syncing = false;
+                            status = result;
+                            if (isDestroyed() || isFinishing()) return;
+                            if (outcome == Sync.CategoryResult.SAVED) {
+                              dialog.dismiss();
+                              toast(result);
+                            } else {
+                              dialog.setCancelable(true);
+                              boolean stale =
+                                  !editingBase[0].equals(prefs.getString("groupCategories", null));
+                              dialog.getButton(-1).setEnabled(!stale);
+                              dialog.getButton(-2).setEnabled(true);
+                              input.setEnabled(true);
+                              input.setError(result);
+                              input.requestFocus();
+                            }
+                            render();
+                          });
+                    });
                 return;
               }
               SharedPreferences.Editor edit =
@@ -1044,6 +1158,28 @@ public class Main extends Activity {
             .setNegativeButton("กลับ", null)
             .create();
     dlg.show();
+    if (p.contains("sheet")) {
+      SharedPreferences prefs = p;
+      SharedPreferences.OnSharedPreferenceChangeListener listener =
+          (source, key) -> {
+            if (!"groupCategories".equals(key) || !dlg.isShowing()) return;
+            int pos = cat.getSelectedItemPosition();
+            String selected = pos >= 0 && pos < choices.size() ? choices.get(pos) : current;
+            List<String> updated = categories();
+            updated.add(0, "");
+            if (!updated.contains(selected)) updated.add(selected);
+            if (!choices.equals(updated)) {
+              choices.clear();
+              choices.addAll(updated);
+              setOptions(cat, choices.toArray(new String[0]), selected);
+              hint.setText("อัปเดตหมวดจากกลุ่มแล้ว • ตรวจหมวดก่อนยืนยัน");
+            }
+          };
+      prefs.registerOnSharedPreferenceChangeListener(listener);
+      listener.onSharedPreferenceChanged(prefs, "groupCategories");
+      dlg.setOnDismissListener(d -> prefs.unregisterOnSharedPreferenceChangeListener(listener));
+      if (System.currentTimeMillis() - prefs.getLong("categoriesReceived", 0) > 15000) sync();
+    }
     dlg.getButton(-1)
         .setOnClickListener(
             v -> {

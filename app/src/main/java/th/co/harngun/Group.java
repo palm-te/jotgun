@@ -3,6 +3,17 @@ package th.co.harngun;
 import java.util.*;
 
 final class Group {
+  // Only rebase additions. Never resurrect a removed name or overwrite a reorder.
+  static List<String> mergeAdditions(
+      List<String> base, List<String> proposed, List<String> latest) {
+    List<String> retained = new ArrayList<>(proposed);
+    retained.retainAll(base);
+    if (!retained.equals(base)) return null;
+    LinkedHashSet<String> merged = new LinkedHashSet<>(latest);
+    for (String name : proposed) if (!base.contains(name)) merged.add(name);
+    return new ArrayList<>(merged);
+  }
+
   final List<String> names;
 
   Group(String[] values) {

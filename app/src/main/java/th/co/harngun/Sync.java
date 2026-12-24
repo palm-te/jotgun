@@ -8,6 +8,8 @@ import android.util.Base64;
 import java.io.*;
 import java.net.*;
 import java.security.KeyStore;
+import java.util.ArrayList;
+import java.util.List;
 import javax.crypto.*;
 import javax.crypto.spec.*;
 import org.json.*;
@@ -104,6 +106,7 @@ class Sync {
 
   static void cacheCategories(SharedPreferences p, JSONArray names) throws Exception {
     SharedPreferences.Editor edit = p.edit().putString("groupCategories", names.toString());
+    edit.putBoolean("categoryApi", true).putLong("categoriesReceived", System.currentTimeMillis());
     if (names.length() > 0) {
       java.util.Set<String> valid = new java.util.HashSet<>();
       for (int i = 0; i < names.length(); i++) valid.add(names.getString(i));
@@ -114,24 +117,58 @@ class Sync {
     edit.apply();
   }
 
-  static String saveCategories(SharedPreferences p, String base, JSONArray names) throws Exception {
-    JSONObject result =
-        call(
-            p.getString("url", ""),
-            secret(p.getString("key", ""), false),
-            "",
-            new JSONObject()
-                .put("action", "categories")
-                .put("id", p.getString("sheet", ""))
-                .put("base", new JSONArray(base))
-                .put("categories", names));
-    if (result.optBoolean("invalid")) return "ตรวจชื่อหมวดและจำนวนหมวด";
-    if (!result.optBoolean("ok") && !result.optBoolean("conflict"))
-      return "บันทึกหมวดไม่สำเร็จ • ตรวจสิทธิ์และรุ่น Apps Script";
-    cacheCategories(p, result.getJSONArray("categories"));
-    return result.optBoolean("conflict")
-        ? "สมาชิกแก้หมวดไปแล้ว • เปิดจัดการหมวดอีกครั้ง"
-        : "บันทึกหมวดกลุ่มแล้ว";
+  enum CategoryResult {
+    SAVED("บันทึกหมวดกลุ่มแล้ว"),
+    FULL("รวมแล้วเกิน 40 หมวด • เปิดรายการล่าสุดเพื่อตรวจสอบ"),
+    INVALID("ตรวจชื่อหมวดและจำนวนหมวด"),
+    DENIED("บันทึกหมวดไม่สำเร็จ • ตรวจสิทธิ์และรุ่น Apps Script"),
+    CONFLICT("สมาชิกแก้หมวดไปแล้ว • คัดลอกชื่อที่เพิ่มแล้วเปิดจัดการหมวดอีกครั้ง"),
+    UNKNOWN("ยังยืนยันการบันทึกไม่ได้ • ตรวจอินเทอร์เน็ตแล้วลองอีกครั้ง");
+    final String message;
+
+    CategoryResult(String message) {
+      this.message = message;
+    }
+  }
+
+  static List<String> categoryList(JSONArray array) throws JSONException {
+    List<String> list = new ArrayList<>();
+    for (int i = 0; i < array.length(); i++) list.add(array.getString(i));
+    return list;
+  }
+
+  static CategoryResult saveCategories(SharedPreferences p, String base, JSONArray names)
+      throws Exception {
+    String url = p.getString("url", ""), token = secret(p.getString("key", ""), false);
+    JSONArray expected = new JSONArray(base), next = names;
+    List<String> original = categoryList(expected), proposed = categoryList(names);
+    // Each retry still uses the server's locked compare-and-set.
+    for (int attempt = 0; attempt < 5; attempt++) {
+      JSONObject result =
+          call(
+              url,
+              token,
+              "",
+              new JSONObject()
+                  .put("action", "categories")
+                  .put("id", p.getString("sheet", ""))
+                  .put("base", expected)
+                  .put("categories", next));
+      if (result.optBoolean("invalid")) return CategoryResult.INVALID;
+      if (!result.optBoolean("ok") && !result.optBoolean("conflict")) return CategoryResult.DENIED;
+      JSONArray current = result.getJSONArray("categories");
+      cacheCategories(p, current);
+      if (current.toString().equals(next.toString())) return CategoryResult.SAVED;
+      if (!result.optBoolean("conflict")) return CategoryResult.CONFLICT;
+      List<String> latest = categoryList(current);
+      List<String> merged = Group.mergeAdditions(original, proposed, latest);
+      if (merged == null) return CategoryResult.CONFLICT;
+      if (merged.size() > 40) return CategoryResult.FULL;
+      if (merged.equals(latest)) return CategoryResult.SAVED;
+      expected = current;
+      next = new JSONArray(merged);
+    }
+    return CategoryResult.CONFLICT;
   }
 
   static String join(SharedPreferences p, String url, String code) throws Exception {
@@ -151,6 +188,12 @@ class Sync {
     return run(p);
   }
 
+  static void receiveCategories(SharedPreferences p, JSONObject response) throws Exception {
+    if (response.optJSONArray("categories") != null)
+      cacheCategories(p, response.getJSONArray("categories"));
+    else p.edit().putBoolean("categoryApi", false).apply();
+  }
+
   static String run(SharedPreferences p) throws Exception {
     String url = p.getString("url", ""),
         token = secret(p.getString("key", ""), false),
@@ -160,8 +203,7 @@ class Sync {
     String id = q.getString("id");
     if (!id.equals(p.getString("sheet", id))) return "กรุณาใช้ชีตเดิม";
     if (!q.has("owner")) return "โปรดใช้สคริปต์รุ่นเชิญทาง Gmail";
-    if (q.has("categories")) cacheCategories(p, q.getJSONArray("categories"));
-    else p.edit().remove("groupCategories").apply();
+    receiveCategories(p, q);
     JSONArray remote = q.getJSONArray("names");
     JSONArray before = new JSONArray(p.getString("names", "[]"));
     SharedPreferences.Editor state =
@@ -199,7 +241,11 @@ class Sync {
           p.edit().putBoolean("conflict-" + row.getString("id"), true).apply();
         else return "บันทึกไม่สำเร็จ ตรวจข้อมูลและขนาดชีต";
       }
-    if (sent) q = call(url, token, member, new JSONObject().put("action", "list"));
+    if (sent) {
+      q = call(url, token, member, new JSONObject().put("action", "list"));
+      if (!q.optBoolean("ok") || !id.equals(q.optString("id"))) return "ตรวจสิทธิ์และชีตปลายทาง";
+      receiveCategories(p, q);
+    }
     JSONArray rows = q.getJSONArray("records");
     SharedPreferences.Editor edit = p.edit().putString("cache", rows.toString());
     for (int i = 0; i < rows.length(); i++) {
@@ -216,7 +262,9 @@ class Sync {
       }
     }
     edit.commit();
-    return "เชื่อมต่อแล้ว"
+    return (p.getBoolean("categoryApi", false)
+            ? "เชื่อมต่อแล้ว"
+            : "ซิงก์รายการแล้ว • หมวดต้องอัปเดต Apps Script")
         + (q.getJSONArray("bad").length() > 0 ? " • ตรวจแถว " + q.getJSONArray("bad") : "");
   }
 }
