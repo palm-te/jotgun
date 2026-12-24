@@ -1,0 +1,126 @@
+package th.co.harngun;
+
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+import android.content.SharedPreferences;
+import android.security.keystore.*;
+import android.util.Base64;
+import java.io.*;
+import java.net.*;
+import java.security.KeyStore;
+import javax.crypto.*;
+import javax.crypto.spec.*;
+import org.json.*;
+
+class Sync {
+  static String secret(String value, boolean encrypt) throws Exception {
+    KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+    ks.load(null);
+    if (!ks.containsAlias("sheet")) {
+      KeyGenerator gen = KeyGenerator.getInstance("AES", "AndroidKeyStore");
+      gen.init(
+          new KeyGenParameterSpec.Builder(
+                  "sheet", KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+              .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+              .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+              .build());
+      gen.generateKey();
+    }
+    Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+    java.security.Key key = ks.getKey("sheet", null);
+    if (encrypt) {
+      cipher.init(Cipher.ENCRYPT_MODE, key);
+      return Base64.encodeToString(cipher.getIV(), 2)
+          + ":"
+          + Base64.encodeToString(cipher.doFinal(value.getBytes(UTF_8)), 2);
+    }
+    String[] parts = value.split(":");
+    cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, Base64.decode(parts[0], 2)));
+    return new String(cipher.doFinal(Base64.decode(parts[1], 2)), UTF_8);
+  }
+
+  static JSONObject call(String url, String token, String member, JSONObject q) throws Exception {
+    if (!url.matches("https://script\\.google\\.com/macros/s/[a-zA-Z0-9_-]+/exec"))
+      throw new IOException();
+    for (int i = 0; i < 2; i++) {
+      HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+      c.setConnectTimeout(15000);
+      c.setReadTimeout(30000);
+      c.setInstanceFollowRedirects(false);
+      try {
+        if (i == 0) {
+          c.setDoOutput(true);
+          c.setRequestProperty("Content-Type", "application/json");
+          try (OutputStream out = c.getOutputStream()) {
+            out.write(q.put("member", member).put("token", token).toString().getBytes(UTF_8));
+          }
+        }
+        int code = c.getResponseCode();
+        if (code == 302 || code == 303) {
+          url = c.getHeaderField("Location");
+          if (!url.startsWith("https://script.googleusercontent.com/")) throw new IOException();
+          continue;
+        }
+        try (BufferedReader in =
+            new BufferedReader(new InputStreamReader(c.getInputStream(), UTF_8))) {
+          StringBuilder s = new StringBuilder();
+          String line;
+          while ((line = in.readLine()) != null) s.append(line);
+          return new JSONObject(s.toString());
+        }
+      } finally {
+        c.disconnect();
+      }
+    }
+    throw new IOException();
+  }
+
+  static String run(SharedPreferences p) throws Exception {
+    String url = p.getString("url", ""),
+        token = secret(p.getString("key", ""), false),
+        member = p.getString("member", "A");
+    JSONObject q = call(url, token, member, new JSONObject().put("action", "list"));
+    if (!q.optBoolean("ok")) return "ตรวจสอบ URL และรหัสสมาชิก";
+    String id = q.getString("id");
+    if (!id.equals(p.getString("sheet", id))) return "กรุณาใช้ชีตเดิม";
+    p.edit().putString("sheet", id).commit();
+    boolean sent = false;
+    for (String key : p.getAll().keySet())
+      if (key.startsWith("out-")) {
+        JSONObject row = new JSONObject(p.getString(key, ""));
+        JSONObject result =
+            call(
+                url,
+                token,
+                member,
+                new JSONObject()
+                    .put("action", "save")
+                    .put("id", id)
+                    .put("record", row)
+                    .put("base", row.optString("version")));
+        if (result.optBoolean("ok")) sent = true;
+        else if (result.optBoolean("conflict"))
+          p.edit().putBoolean("conflict-" + row.getString("id"), true).apply();
+        else return "บันทึกไม่สำเร็จ ตรวจข้อมูลและขนาดชีต";
+      }
+    if (sent) q = call(url, token, member, new JSONObject().put("action", "list"));
+    JSONArray rows = q.getJSONArray("records");
+    SharedPreferences.Editor edit = p.edit().putString("cache", rows.toString());
+    for (int i = 0; i < rows.length(); i++) {
+      JSONObject r = rows.getJSONObject(i);
+      String key = "out-" + r.getString("id");
+      if (p.contains(key)) {
+        JSONObject local = new JSONObject(p.getString(key, ""));
+        if (local.optString("change").equals("")) continue;
+        boolean same = true;
+        for (String col :
+            "date type description amount paid_by split category note status payment_method bank source"
+                .split(" ")) if (!local.optString(col).equals(r.optString(col))) same = false;
+        if (same) edit.remove(key).remove("conflict-" + r.getString("id"));
+      }
+    }
+    edit.commit();
+    return "เชื่อมต่อแล้ว"
+        + (q.getJSONArray("bad").length() > 0 ? " • ตรวจแถว " + q.getJSONArray("bad") : "");
+  }
+}

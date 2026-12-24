@@ -1,0 +1,14 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'th.co.harngun'
+ compileSdk 35
+ defaultConfig {
+  applicationId 'th.co.harngun'
+  minSdk 28
+  targetSdk 35
+  versionCode 2
+  versionName '0.2.0'
+ }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+dependencies { implementation files('libs/ocr.aar') }
