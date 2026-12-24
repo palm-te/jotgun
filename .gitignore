@@ -4,3 +4,8 @@ local.properties
 *.keystore
 *.jks
 .idea/
+
+# Local Android signing keys and backup passwords
+*.keystore
+*.jks
+JotGun-recovery-password.txt
