@@ -90,23 +90,76 @@ public class Rules {
     return "";
   }
 
-  static String date(String t) {
-    String[] months = "ม.ค. ก.พ. มี.ค. เม.ย. พ.ค. มิ.ย. ก.ค. ส.ค. ก.ย. ต.ค. พ.ย. ธ.ค.".split(" ");
-    for (int i = 0; i < 12; i++) t = t.replace(months[i], "/" + (i + 1) + "/");
+  static String date(String raw) {
+    String t = raw.replaceAll("[\\u200B-\\u200D\\uFEFF]", "").replace('\u00a0', ' ');
+    for (int i = 0; i < 10; i++) t = t.replace((char) ('๐' + i), (char) ('0' + i));
+    String[] months = "มค กพ มีค เมย พค มิย กค สค กย ตค พย ธค".split(" ");
+    String[] full =
+        "มกราคม กุมภาพันธ์ มีนาคม เมษายน พฤษภาคม มิถุนายน กรกฎาคม สิงหาคม กันยายน ตุลาคม พฤศจิกายน ธันวาคม"
+            .split(" ");
+    for (int i = 0; i < 12; i++) {
+      String abbr = months[i];
+      String pattern =
+          abbr.substring(0, abbr.length() - 1) + "[.\\s·]*" + abbr.substring(abbr.length() - 1);
+      t =
+          t.replaceAll(
+              "(?<=\\d)\\s*(?:"
+                  + full[i]
+                  + "|"
+                  + pattern
+                  + ")[.\\s·]*(?:พ\\.?\\s*ศ\\.?\\s*)?(?=\\d)",
+              "/" + (i + 1) + "/");
+    }
     Matcher m =
-        Pattern.compile("\\b(\\d{1,4})\\s*[-/]\\s*(\\d{1,2})\\s*[-/]\\s*(\\d{2,4})\\b").matcher(t);
-    if (m.find())
+        Pattern.compile(
+                "(?<!\\d)(\\d{1,4})\\s*[-/]\\s*(\\d{1,2})\\s*[-/]\\s*(\\d{4}|\\d{2})(?!\\d)")
+            .matcher(t);
+    while (m.find())
       try {
         boolean iso = m.group(1).length() == 4;
-        int y = Integer.parseInt(m.group(iso ? 1 : 3));
-        if (y < 100) y += 2500;
-        return LocalDate.of(
-                y > 2400 ? y - 543 : y,
-                Integer.parseInt(m.group(2)),
-                Integer.parseInt(m.group(iso ? 3 : 1)))
-            .toString();
-      } catch (Exception ignored) {
+        int year = Integer.parseInt(m.group(iso ? 1 : 3));
+        if (year < 100) year += 2500;
+        if (year > 2400) year -= 543;
+        if (year >= 2000 && year <= 2100)
+          return LocalDate.of(
+                  year, Integer.parseInt(m.group(2)), Integer.parseInt(m.group(iso ? 3 : 1)))
+              .toString();
+      } catch (DateTimeException ignored) {
       }
     return "";
+  }
+
+  static String destination(String text) {
+    // For two account blocks, take the recipient, never just the sender.
+    String[] lines = text.split("\\n");
+    Pattern masked = Pattern.compile("(?i)[x*•]{2,}[-\\s0-9x*•]*\\d[-\\s0-9x*•]*");
+    int count = 0;
+    String candidate = "";
+    for (int i = 0; i < lines.length; i++) {
+      Matcher account = masked.matcher(lines[i]);
+      if (!account.find()) continue;
+      count++;
+      String digits = account.group().replaceAll("\\D", "");
+      String name = lines[i].substring(0, account.start()).trim();
+      if (name.isEmpty() && i > 0) name = lines[i - 1].trim();
+      String bank = i + 1 < lines.length ? bank(lines[i + 1]) : "";
+      candidate =
+          digits.length() >= 3 && name.matches(".*\\p{L}.*")
+              ? name + " • " + (bank.isEmpty() ? "" : bank + " ") + digits
+              : "";
+    }
+    if (count == 2 && !candidate.isEmpty()) return candidate;
+    Matcher label =
+        Pattern.compile(
+                "(?im)^\\s*(?:ผู้รับ(?:เงิน)?|โอนไปยัง|ไปยัง|recipient\\b|to\\b)[ \\t:：]*\\n"
+                    + "?[ \\t]*([^\\n"
+                    + "]{2,100})")
+            .matcher(text);
+    if (label.find() && label.group(1).matches(".*\\p{L}.*")) return label.group(1).trim();
+    return "";
+  }
+
+  static String destinationKey(String value) {
+    return value.toLowerCase(Locale.ROOT).replaceAll("[\\s\\u200B\\u00a0]+", "");
   }
 }

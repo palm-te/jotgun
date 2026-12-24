@@ -54,6 +54,7 @@ class Sync {
           try (OutputStream out = c.getOutputStream()) {
             out.write(
                 q.put("schema", 4)
+                    .put("supportsTransfer", true)
                     .put("member", member)
                     .put("token", token)
                     .toString()

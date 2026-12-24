@@ -3,20 +3,46 @@ package th.co.harngun;
 import java.util.*;
 
 final class Group {
-  final List<String> names; Group(String[] values){names=Arrays.asList(values);}
+  final List<String> names;
+
+  Group(String[] values) {
+    names = Arrays.asList(values);
+  }
+
   final long[] costs = new long[5], net = new long[5];
 
-  void add(long amount,String payer,String split,boolean repayment){
-    int paid=names.indexOf(payer);
-    String[] group=split.split(",");
-    if(paid<0||split.isEmpty()||new HashSet<>(Arrays.asList(group)).size()!=group.length||repayment&&(group.length!=1||payer.equals(split)))throw new IllegalArgumentException();
-    net[paid]+=amount;
-    for(int i=0;i<group.length;i++){
-      int who=names.indexOf(group[i]);
-      if(who<0)throw new IllegalArgumentException();
-      long part=amount/group.length+(i<amount%group.length?1:0);
-      if(!repayment)costs[who]+=part;
-      net[who]-=part;
+  // Only expenses contribute to spending totals.
+  boolean record(long amount, String payer, String split, String kind) {
+    switch (kind) {
+      case "transfer":
+        if (!payer.equals(split) || !names.contains(payer)) throw new IllegalArgumentException();
+        return false;
+      case "settlement":
+        add(amount, payer, split, true);
+        return false;
+      case "expense":
+        add(amount, payer, split, false);
+        return true;
+      default:
+        throw new IllegalArgumentException();
+    }
+  }
+
+  void add(long amount, String payer, String split, boolean repayment) {
+    int paid = names.indexOf(payer);
+    String[] group = split.split(",");
+    if (paid < 0
+        || split.isEmpty()
+        || new HashSet<>(Arrays.asList(group)).size() != group.length
+        || repayment && (group.length != 1 || payer.equals(split)))
+      throw new IllegalArgumentException();
+    net[paid] += amount;
+    for (int i = 0; i < group.length; i++) {
+      int who = names.indexOf(group[i]);
+      if (who < 0) throw new IllegalArgumentException();
+      long part = amount / group.length + (i < amount % group.length ? 1 : 0);
+      if (!repayment) costs[who] += part;
+      net[who] -= part;
     }
   }
 

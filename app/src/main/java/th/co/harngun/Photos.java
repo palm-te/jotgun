@@ -25,6 +25,38 @@ class Photos {
         });
   }
 
+  // Re-read the pale line between the large heading and amount on portrait ttb slips.
+  static String retryDate(TessBaseAPI api, Bitmap original) {
+    int w = original.getWidth(), h = original.getHeight();
+    if (h < 1.35 * w || h > 2.15 * w || w < 240) return "";
+    Bitmap strip =
+        Bitmap.createBitmap(
+            1280, Math.max(1, (int) (1280f * h * .039f / (w * .56f))), Bitmap.Config.ARGB_8888);
+    Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    paint.setColorFilter(
+        new ColorMatrixColorFilter(
+            new float[] {
+              .9f, 1.8f, .3f, 0, -510, .9f, 1.8f, .3f, 0, -510, .9f, 1.8f, .3f, 0, -510, 0, 0, 0, 1,
+              0
+            }));
+    new Canvas(strip)
+        .drawBitmap(
+            original,
+            new Rect((int) (w * .22), (int) (h * .322), (int) (w * .78), (int) (h * .361)),
+            new Rect(0, 0, strip.getWidth(), strip.getHeight()),
+            paint);
+    try {
+      api.clear();
+      api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_LINE);
+      api.setImage(strip);
+      return Rules.date(Objects.toString(api.getUTF8Text(), ""));
+    } finally {
+      api.clear();
+      api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
+      strip.recycle();
+    }
+  }
+
   static void scan(Context c, SharedPreferences p, Uri picked) throws Exception {
     File dir = new File(c.getFilesDir(), "tessdata");
     dir.mkdirs();
@@ -78,7 +110,7 @@ class Photos {
             while ((n = in.read(buf)) != -1) md.update(buf, 0, n);
           }
           String id = "photo-" + android.util.Base64.encodeToString(md.digest(), 11);
-          if (!p.contains(id)) {
+          if (!p.contains(id) || (picked != null && !p.getString(id, "").isEmpty())) {
             Bitmap b = decode(c, u, 2000);
             try {
               api.setImage(b);
@@ -89,6 +121,8 @@ class Photos {
                       && (!bank.isEmpty()
                           || text.matches(
                               "(?is).*(โอน|ธนาคาร|รายการ|พร้อมเพย์|transfer|successful|bank|transaction|amount).*")))) {
+                String day = Rules.date(text);
+                if (day.isEmpty()) day = retryDate(api, b);
                 File f = new File(c.getFilesDir(), id + ".jpg");
                 try (OutputStream out = new FileOutputStream(f)) {
                   if (!b.compress(Bitmap.CompressFormat.JPEG, 92, out)) throw new IOException();
@@ -97,7 +131,8 @@ class Photos {
                     new JSONObject()
                         .put("photo", id)
                         .put("bank", bank)
-                        .put("date", Rules.date(text))
+                        .put("date", day)
+                        .put("destination", Rules.destination(text))
                         .put("amount", amt);
                 p.edit().putString(id, j.toString()).commit();
               }

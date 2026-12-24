@@ -1,6 +1,6 @@
 // Standalone Apps Script, owner-only script project.
 const keys='id date type description amount paid_by split category note status updated_at payment_method bank source'.split(' ');
-const choices={type:['expense','settlement'],status:['active','void'],payment_method:['เงินสด','โอนเงิน','บัตรเครดิต','บัตรเดบิต','กระเป๋าเงินดิจิทัล','อื่น ๆ'],bank:['KBank','SCB','KTB','BBL','BAY','ttb','GSB','BAAC','UOB','CIMB Thai','KKP','อื่น ๆ'],source:['Slip','App','Sheet']};
+const choices={type:['expense','settlement','transfer'],status:['active','void'],payment_method:['เงินสด','โอนเงิน','บัตรเครดิต','บัตรเดบิต','กระเป๋าเงินดิจิทัล','อื่น ๆ'],bank:['KBank','SCB','KTB','BBL','BAY','ttb','GSB','BAAC','UOB','CIMB Thai','KKP','อื่น ๆ'],source:['Slip','App','Sheet']};
 function check(v,msg){if(!v)throw Error(msg)}
 function locked(fn){
  const lock=LockService.getScriptLock();lock.waitLock(20000);
@@ -24,6 +24,9 @@ function normalize(obj,names){
  const parts=r.split.split(',').map(x=>x.trim());
  check(parts.every(n=>names.includes(n))&&new Set(parts).size===parts.length,'ผู้ร่วม');
  r.split=parts.join(',');
+ if(r.type==='transfer'){
+  check(r.split===r.paid_by,'Transfer ต้องเป็นบัญชีของสมาชิกคนเดียวกัน');
+ }
  if(r.type==='settlement'){
   check(parts.length===1&&r.paid_by!==r.split,'ผู้รับเงินคืน');
  }
@@ -98,7 +101,7 @@ function showMembers(ss,list){
  }
 }
 function deliver(user,ss){
- const url=ScriptApp.getService().getUrl();
+ const url=webAppUrl();
  check(url&&url.endsWith('/exec'),'Deploy Web app ก่อน');
  const code=randomKey();
  props().setProperty('INV_'+user.email,JSON.stringify({code,expires:Date.now()+86400000}));
@@ -175,7 +178,7 @@ function handle(q){
  if(!owner)check(ss.getEditors().some(x=>x.getEmail().toLowerCase()===user.email),'ไม่มีสิทธิ์แก้ไข');
  if(q.action==='list'){
   const data=read(t,list.map(x=>x.name));
-  return {ok:true,id,owner,member:user.name,names:data.names,records:data.list,bad:data.bad}
+  return {ok:true,id,owner,member:user.name,names:data.names,records:q.supportsTransfer?data.list:data.list.filter(r=>r.type!=='transfer'),bad:data.bad}
  }
  check(q.id===id,'ตรวจไฟล์ปลายทาง');
  if(q.action==='save')return save(t,read(t),q.record,q.base);
@@ -191,10 +194,44 @@ function doPost(e){
  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON)
 }
 function doGet(e){
- const code=String(e.parameter.join||''),url=ScriptApp.getService().getUrl();
+ const code=String(e.parameter.join||''),url=webAppUrl();
  if(!/^[a-f0-9-]{72}$/.test(code))return HtmlService.createHtmlOutput('ลิงก์ไม่ถูกต้อง');
  const id=url.split('/').slice(-2)[0];
  check(/^[\w-]+$/.test(id),'ตรวจ URL');
  const link='intent://join/'+id+'/'+code+'#Intent;scheme=harngun;package=th.co.harngun;end';
  return HtmlService.createHtmlOutput('<meta name="referrer" content="no-referrer"><h2>หารกัน</h2><a target="_blank" href="'+link+'">เปิดแอปเพื่อเข้าร่วม</a><p>ถ้าเบราว์เซอร์ไม่เปิดแอป ให้คัดลอกลิงก์จากอีเมล ไปที่ ตั้งค่า → วางลิงก์เชิญ</p>').addMetaTag('viewport','width=device-width, initial-scale=1')
+}
+
+function webAppUrl(){
+ const url=(props().getProperty('WEB_APP_URL')||ScriptApp.getService().getUrl()||'').trim();
+ check(/^https:\/\/script[.]google[.]com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(url),'ตรวจ WEB_APP_URL ที่ลงท้าย /exec');
+ return url
+}
+
+// Run once on an existing v3 sheet. Only the type dropdown and Calc formulas change.
+function transferFormula(formula,row,validation){
+ const type='Transactions!C'+row;
+ const guard='IF('+type+'="transfer",';
+ if(formula.startsWith('='+guard))return formula;
+ check(formula.startsWith('='),'ตรวจสูตร Calc แถว '+row);
+ if(!validation)return '='+guard+'0,'+formula.slice(1)+')';
+ // Reuse the sheet's existing expense checks with a single matching recipient.
+ const paid='Transactions!F'+row,recipient='Transactions!G'+row;
+ const original=formula.slice(1);
+ const expense=original.replaceAll(type+'="expense"','TRUE');
+ check(expense!==original,'ตรวจรูปแบบ Calc ของ v3');
+ return '='+guard+'IF(Transactions!J'+row+'="void","",IF(AND('+paid+'<>"",'+paid+'='+recipient+'),'+expense+',"ตรวจสอบ")),'+original+')';
+}
+function upgradeTransfer(){
+ locked(()=>{
+  const t=sheet(),calc=t.getParent().getSheetByName('Calc');
+  check(calc&&calc.getMaxRows()>=501,'ต้องใช้ชีต v3');
+  const a=calc.getRange('A2:A501'),net=calc.getRange('H2:L501');
+  const checks=a.getFormulas().map(([f],i)=>[transferFormula(f,i+2,true)]);
+  const balances=net.getFormulas().map((row,i)=>row.map(f=>transferFormula(f,i+2,false)));
+  net.setFormulas(balances);
+  a.setFormulas(checks);
+  t.getRange('C2:C501').setDataValidation(SpreadsheetApp.newDataValidation()
+    .requireValueInList(choices.type,true).setAllowInvalid(false).build());
+ })
 }

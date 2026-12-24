@@ -54,6 +54,26 @@ public class RulesTest {
         test.add(tr[2], users[(int) tr[0]], users[(int) tr[1]], true);
       eq(0, test.transfers().size());
     }
+    long[] beforeNet = g.net.clone(), beforeCosts = g.costs.clone();
+    eq(false, g.record(250000, "เมย์", "เมย์", "transfer"));
+    eq(true, java.util.Arrays.equals(beforeNet, g.net));
+    eq(true, java.util.Arrays.equals(beforeCosts, g.costs));
+    try {
+      g.record(500, "ฝน", "เมย์", "transfer");
+      throw new AssertionError("different recipient accepted");
+    } catch (IllegalArgumentException expected) {
+    }
+    eq("2026-12-17", Rules.date("17 ธ.ค. 69, 09:29 น."));
+    eq("2026-12-17", Rules.date("๑๗ ธ . ค ๖๙, 09:29 น."));
+    eq("2026-12-17", Rules.date("17 ธันวาคม พ.ศ. 2569"));
+    eq("2026-12-17", Rules.date("17ธค69"));
+    eq("", Rules.date("31 ก.พ. 69"));
+    eq(
+        "ร้านตัวอย่าง • KKP 1234",
+        Rules.destination("ต้นทาง\nXXX-X-XX987-6\nttb\nร้านตัวอย่าง\nXXX-X-XX123-4\nKKP"));
+    eq("", Rules.destination("ผู้โอน\nXXX-X-XX987-6\nttb"));
+    eq("ร้านกาแฟ", Rules.destination("ผู้รับเงิน: ร้านกาแฟ"));
+    eq(Rules.destinationKey("Cafe One"), Rules.destinationKey("CAFE  ONE"));
     System.out.println(count + " passed");
   }
 }

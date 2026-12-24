@@ -36,6 +36,7 @@ public class Main extends Activity {
   }
 
   String describe(JSONObject row) {
+    if ("transfer".equals(row.optString("type"))) return "Transfer • ย้ายเงินระหว่างบัญชีตัวเอง";
     return (row.optString("type").equals("settlement") ? "คืนให้ " : "")
         + row.optString("split").replace(",", " + ");
   }
@@ -501,9 +502,8 @@ public class Main extends Activity {
         for (JSONObject r : rows) {
           if (r.optString("status").equals("void")) continue;
           long n = cents(r.getString("amount"));
-          boolean repay = r.optString("type").equals("settlement");
-          group.add(n, r.getString("paid_by"), r.optString("split"), repay);
-          if (repay) continue;
+          if (!group.record(n, r.getString("paid_by"), r.getString("split"), r.getString("type")))
+            continue;
           total += n;
           if (r.optString("date").startsWith(YearMonth.now().toString())) month += n;
         }
@@ -522,7 +522,7 @@ public class Main extends Activity {
         for (long[] tr : transfers)
           line(d, roster[(int) tr[0]] + " → " + roster[(int) tr[1]] + "   " + baht(tr[2]), 16);
         line(d, "ทุกเดือน • รวมรายการรอส่ง " + pending + " รายการ", 13);
-        button(body, "＋ เพิ่มรายการ / คืนเงิน", () -> edit(new JSONObject()));
+        button(body, "＋ เพิ่มรายการ", () -> edit(new JSONObject()));
         button(
             body,
             "ตรวจสลิปรอยืนยัน  " + inbox.size(),
@@ -636,6 +636,7 @@ public class Main extends Activity {
         }
       } else {
         line(body, "ตั้งค่าเครื่องนี้", 22);
+        button(body, "จัดการหมวด • " + categories().size() + " หมวด", this::manageCategories);
         boolean groupMode = p.contains("sheet");
         line(
             body,
@@ -692,6 +693,77 @@ public class Main extends Activity {
     }
   }
 
+  List<String> categories() {
+    return new ArrayList<>(
+        Arrays.asList(
+            p.getString("categories", "อาหาร\nเดินทาง\nของใช้\nที่พัก\nสุขภาพ\nช้อปปิ้ง\nอื่น ๆ")
+                .split("\n")));
+  }
+
+  void manageCategories() {
+    LinearLayout l = col();
+    line(
+        l,
+        "หนึ่งหมวดต่อบรรทัด • เพิ่ม ลบ หรือเปลี่ยนชื่อได้ รายการที่บันทึกแล้วจะเก็บชื่อเดิม",
+        14);
+    EditText input = new EditText(this);
+    input.setText(String.join("\n", categories()));
+    input.setMinLines(6);
+    input.setGravity(Gravity.TOP);
+    l.addView(input, -1, -2);
+    ScrollView form = new ScrollView(this);
+    form.addView(l);
+    AlertDialog dialog =
+        new AlertDialog.Builder(this)
+            .setTitle("จัดการหมวดในเครื่อง")
+            .setView(form)
+            .setPositiveButton("บันทึก", null)
+            .setNegativeButton("กลับ", null)
+            .show();
+    dialog
+        .getButton(-1)
+        .setOnClickListener(
+            v -> {
+              Set<String> unique = new LinkedHashSet<>();
+              for (String raw : str(input).split("\n")) {
+                String name = raw.trim();
+                if (name.isEmpty()) continue;
+                if (name.length() > 60 || !unique.add(name)) {
+                  input.setError("กรอกชื่อไม่ซ้ำ ไม่เกิน 60 ตัวอักษร");
+                  return;
+                }
+              }
+              if (unique.isEmpty()) {
+                input.setError("เพิ่มอย่างน้อยหนึ่งหมวด");
+                return;
+              }
+              SharedPreferences.Editor edit =
+                  p.edit().putString("categories", String.join("\n", unique));
+              for (String key : p.getAll().keySet())
+                if (key.startsWith("defaultCat:") && !unique.contains(p.getString(key, "")))
+                  edit.remove(key);
+              edit.apply();
+              dialog.dismiss();
+              render();
+            });
+  }
+
+  void chooseDate(EditText date) {
+    LocalDate day;
+    try {
+      day = LocalDate.parse(str(date));
+    } catch (Exception e) {
+      day = LocalDate.now();
+    }
+    new DatePickerDialog(
+            this,
+            (v, y, m, d) -> date.setText(LocalDate.of(y, m + 1, d).toString()),
+            day.getYear(),
+            day.getMonthValue() - 1,
+            day.getDayOfMonth())
+        .show();
+  }
+
   void edit(JSONObject r) {
     boolean slip = r.has("photo"), existing = r.has("id");
     String origin = source(r.optString("source"), slip);
@@ -714,12 +786,15 @@ public class Main extends Activity {
         select(
             l,
             "ประเภท",
-            new String[] {"ค่าใช้จ่าย", "คืนเงิน"},
-            r.optString("type").equals("settlement") ? "คืนเงิน" : "ค่าใช้จ่าย");
+            new String[] {"ค่าใช้จ่าย", "คืนเงิน", "Transfer • โอนให้ตัวเอง"},
+            r.optString("type").equals("transfer")
+                ? "Transfer • โอนให้ตัวเอง"
+                : r.optString("type").equals("settlement") ? "คืนเงิน" : "ค่าใช้จ่าย");
     EditText title = field(l, "รายการ", r.optString("description", slip ? "โอนเงิน" : "")),
         amount = field(l, "จำนวนเงิน (บาท)", r.optString("amount")),
         date = field(l, "วันที่ ค.ศ. YYYY-MM-DD", r.optString("date", LocalDate.now().toString()));
     amount.setInputType(8194);
+    button(l, "เลือกวันที่จากปฏิทิน", () -> chooseDate(date));
     List<String> ids = new ArrayList<>(), labels = new ArrayList<>();
     String[] roster = names();
     String previous = r.optString("paid_by", member());
@@ -750,17 +825,42 @@ public class Main extends Activity {
             target.isEmpty()
                 ? options[options.length > 1 && previous.equals(options[0]) ? 1 : 0]
                 : target);
+    LinearLayout self = col();
+    l.addView(self);
+    TextView selfName = line(self, "", 16);
+    line(self, "ย้ายเงินระหว่างบัญชีตัวเอง ไม่รวมในรายจ่ายและยอดค้าง", 14);
+    Runnable updateReceiver =
+        () -> selfName.setText("ผู้รับ • " + payer.getSelectedItem().toString());
+    updateReceiver.run();
+    payer.setOnItemSelectedListener(
+        new AdapterView.OnItemSelectedListener() {
+          public void onNothingSelected(AdapterView<?> parent) {}
+
+          public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+            updateReceiver.run();
+          }
+        });
+    Spinner method =
+        select(l, "วิธีจ่าย", methods, r.optString("payment_method", slip ? "โอนเงิน" : ""));
+    int[] priorMethod = {method.getSelectedItemPosition()};
     type.setOnItemSelectedListener(
         new AdapterView.OnItemSelectedListener() {
           public void onNothingSelected(AdapterView<?> parent) {}
 
           public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
+            if (pos == 2) {
+              priorMethod[0] = method.getSelectedItemPosition();
+              method.setSelection(Arrays.asList(methods).indexOf("โอนเงิน"));
+            } else if (!method.isEnabled()) method.setSelection(priorMethod[0]);
+            method.setEnabled(pos != 2);
+            self.setVisibility(pos == 2 ? View.VISIBLE : View.GONE);
+            if (pos == 2 && str(title).isEmpty()) title.setHint("โอนระหว่างบัญชี");
+            else title.setHint("");
             shares.setVisibility(pos == 0 ? View.VISIBLE : View.GONE);
             receivers.setVisibility(pos == 1 ? View.VISIBLE : View.GONE);
           }
         });
-    Spinner method =
-        select(l, "วิธีจ่าย", methods, r.optString("payment_method", slip ? "โอนเงิน" : ""));
+
     Spinner bank =
         select(
             l,
@@ -776,8 +876,40 @@ public class Main extends Activity {
             if (pos == 1) bank.setSelection(0);
           }
         });
-    EditText cat = field(l, "หมวด", r.optString("category")),
-        note = field(l, "หมายเหตุ", r.optString("note"));
+    EditText destination =
+        field(
+            l,
+            "ปลายทาง • ชื่อร้านหรือผู้รับ (จำในเครื่องเท่านั้น)",
+            r.optString("destination", p.getString("dest:" + r.optString("id"), "")));
+    List<String> choices = categories();
+    choices.add(0, "");
+    String current = r.optString("category");
+    if (!choices.contains(current)) choices.add(current);
+    Spinner cat = select(l, "หมวด", choices.toArray(new String[0]), current);
+    TextView hint = line(l, "", 12);
+    Runnable suggest =
+        () -> {
+          String key = destinationKey(str(destination));
+          String saved = key.isEmpty() ? "" : p.getString("defaultCat:" + key, "");
+          int match = choices.indexOf(saved);
+          cat.setSelection(Math.max(0, match));
+          hint.setText(
+              match > 0
+                  ? "ใช้หมวดล่าสุดของปลายทางนี้ • เปลี่ยนได้"
+                  : "เลือกหมวดเพื่อจำไว้สำหรับปลายทางนี้");
+        };
+    if (!existing) suggest.run();
+    destination.addTextChangedListener(
+        new android.text.TextWatcher() {
+          public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+          public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+          public void afterTextChanged(android.text.Editable value) {
+            suggest.run();
+          }
+        });
+    EditText note = field(l, "หมายเหตุ", r.optString("note"));
     CheckBox cancel = new CheckBox(this);
     cancel.setText("ยกเลิกรายการ");
     cancel.setChecked(r.optString("status").equals("void"));
@@ -796,9 +928,11 @@ public class Main extends Activity {
               try {
                 LocalDate day = LocalDate.parse(str(date));
                 if (day.getYear() < 2000 || day.getYear() > 2100) throw new Exception();
+                boolean selfTransfer = type.getSelectedItemPosition() == 2;
+                if (selfTransfer && str(title).isEmpty()) title.setText("โอนระหว่างบัญชี");
                 if (str(title).isEmpty()
                     || str(title).length() > 200
-                    || str(cat).length() > 60
+                    || str(destination).length() > 200
                     || str(note).length() > 2000) throw new Exception();
                 String id = r.optString("id", UUID.randomUUID().toString());
                 boolean repay = type.getSelectedItemPosition() == 1;
@@ -807,7 +941,8 @@ public class Main extends Activity {
                   return;
                 }
                 String paid = ids.get(payer.getSelectedItemPosition()), split = "";
-                if (repay) {
+                if (selfTransfer) split = paid;
+                else if (repay) {
                   split = ids.get(receiver.getSelectedItemPosition());
                   if (split.equals(paid)) {
                     toast("ผู้รับต้องต่างจากผู้จ่าย");
@@ -832,8 +967,8 @@ public class Main extends Activity {
                             java.math.BigDecimal.valueOf(cents(str(amount)), 2).toPlainString())
                         .put("paid_by", paid)
                         .put("split", split)
-                        .put("type", repay ? "settlement" : "expense")
-                        .put("category", str(cat))
+                        .put("type", selfTransfer ? "transfer" : repay ? "settlement" : "expense")
+                        .put("category", choices.get(cat.getSelectedItemPosition()))
                         .put("note", str(note))
                         .put("payment_method", methods[method.getSelectedItemPosition()])
                         .put(
@@ -854,6 +989,13 @@ public class Main extends Activity {
                 if (slip)
                   e.putString(r.optString("photo"), "")
                       .putString("receipt-" + id, r.optString("photo"));
+                String destKey = destinationKey(str(destination));
+                e.putString("dest:" + id, str(destination));
+                if (!destKey.isEmpty() && !cancel.isChecked() && !repay && !selfTransfer) {
+                  String category = j.getString("category");
+                  if (category.isEmpty()) e.remove("defaultCat:" + destKey);
+                  else e.putString("defaultCat:" + destKey, category);
+                }
                 if (!e.commit()) throw new IOException();
                 dlg.dismiss();
                 render();
