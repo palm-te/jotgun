@@ -118,6 +118,23 @@ public class RulesTest {
         Rules.destination("ต้นทาง\nXXX-X-XX987-6\nttb\nร้านตัวอย่าง\nXXX-X-XX123-4\nKKP"));
     eq("", Rules.destination("ผู้โอน\nXXX-X-XX987-6\nttb"));
     eq("ร้านกาแฟ", Rules.destination("ผู้รับเงิน: ร้านกาแฟ"));
+    eq(
+        "นาย สมชาย ใจดี • KBank 4321",
+        Rules.destination("นาย ผู้โอน\nXXX-X-XX987-6\nSCB\nนาย สมชาย ใจดี\nธนาคารกสิกรไทย\nXXX-X-XX432-1"));
+    eq(
+        "Cafe Amazon",
+        Rules.destination(
+            "โอนเงินสำเร็จ\nนาย ผู้โอน\nXXX-X-XX987-6\nSCB\nCafe Amazon\nBiller ID : 010753600031501\nจำนวนเงิน 120.00 บาท"));
+    eq(
+        "ร้านก๋วยเตี๋ยวเรือ",
+        Rules.destination(
+            "นาย ผู้โอน\nXXX-X-XX987-6\nธนาคารกรุงไทย\nร้านก๋วยเตี๋ยวเรือ\nพร้อมเพย์\nรหัสร้านค้า 1234567890\nจำนวนเงิน 85.00"));
+    eq(
+        "7-Eleven",
+        Rules.destination("จ่ายบิลสำเร็จ\nนาย ผู้โอน\nxxx-x-xx111-2\nKBank\nชำระให้\n\n7-Eleven\nจำนวนเงิน 55.00"));
+    eq(
+        "Lotus Fresh",
+        Rules.destination("นาย ผู้โอน\nXXX-X-XX987-6\nttb\nLotus Fresh\nจำนวนเงิน 350.00 บาท"));
     eq(Rules.destinationKey("Cafe One"), Rules.destinationKey("CAFE  ONE"));
     System.out.println(count + " passed");
   }

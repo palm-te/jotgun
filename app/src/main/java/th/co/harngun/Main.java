@@ -5,6 +5,7 @@ import static th.co.harngun.Rules.*;
 
 import android.app.*;
 import android.content.*;
+import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.*;
@@ -23,8 +24,69 @@ public class Main extends Activity {
   static String scanStatus = "", status = "";
   SharedPreferences p;
   LinearLayout body;
-  TextView heading;
+  TextView heading, subStatus, memberPill;
   Button[] navButtons = new Button[4];
+  int entryFilter = 0, lastInboxCount = 0;
+
+  static final int[] RING_COLORS = {0xff00897b, 0xff7e57c2, 0xffef6c00, 0xff1e88e5, 0xffd81b60};
+
+  static final class DonutRingView extends View {
+    final long[] values;
+    final String centerMain, centerSub;
+
+    DonutRingView(Context c, long[] values, String centerMain, String centerSub) {
+      super(c);
+      this.values = values;
+      this.centerMain = centerMain;
+      this.centerSub = centerSub;
+    }
+
+    protected void onDraw(Canvas canvas) {
+      super.onDraw(canvas);
+      float d = getResources().getDisplayMetrics().density;
+      float stroke = 14 * d;
+      float size = Math.min(getWidth(), getHeight()) - stroke - 8 * d;
+      if (size <= 0) return;
+      float left = (getWidth() - size) / 2f, top = (getHeight() - size) / 2f;
+      RectF oval = new RectF(left, top, left + size, top + size);
+      Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+      track.setStyle(Paint.Style.STROKE);
+      track.setStrokeWidth(stroke);
+      track.setColor(0xffe9f0ed);
+      canvas.drawOval(oval, track);
+      long sum = 0;
+      for (long v : values) if (v > 0) sum += v;
+      if (sum > 0) {
+        Paint arc = new Paint(Paint.ANTI_ALIAS_FLAG);
+        arc.setStyle(Paint.Style.STROKE);
+        arc.setStrokeWidth(stroke);
+        arc.setStrokeCap(Paint.Cap.ROUND);
+        float start = -90f;
+        int nonZero = 0;
+        for (long v : values) if (v > 0) nonZero++;
+        float gap = nonZero > 1 ? 6f : 0f;
+        for (int i = 0; i < values.length; i++) {
+          if (values[i] <= 0) continue;
+          float sweep = Math.max(4f, 360f * values[i] / sum - gap);
+          arc.setColor(RING_COLORS[i % RING_COLORS.length]);
+          canvas.drawArc(oval, start + gap / 2f, sweep, false, arc);
+          start += 360f * values[i] / sum;
+        }
+      }
+      Paint mainPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+      mainPaint.setColor(0xff141d1a);
+      mainPaint.setTextSize(21 * d);
+      mainPaint.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+      mainPaint.setTextAlign(Paint.Align.CENTER);
+      float cy = getHeight() / 2f;
+      canvas.drawText(centerMain, getWidth() / 2f, cy + 4 * d, mainPaint);
+      Paint subPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+      subPaint.setColor(0xff55635d);
+      subPaint.setTextSize(11.5f * d);
+      subPaint.setTextAlign(Paint.Align.CENTER);
+      canvas.drawText(centerSub, getWidth() / 2f, cy + 23 * d, subPaint);
+    }
+  }
 
   String[] names() {
     try {
@@ -265,11 +327,20 @@ public class Main extends Activity {
   void updateNavLabels() {
     String[] tabs = {
       t("ภาพรวม", "Overview"),
-      t("สลิป", "Slips"),
+      lastInboxCount > 0
+          ? t("สลิป", "Slips") + " (" + lastInboxCount + ")"
+          : t("สลิป", "Slips"),
       t("รายการ", "Entries"),
       t("ตั้งค่า", "Settings")
     };
-    for (int i = 0; i < navButtons.length; i++) if (navButtons[i] != null) navButtons[i].setText(tabs[i]);
+    for (int i = 0; i < navButtons.length; i++) {
+      if (navButtons[i] == null) continue;
+      navButtons[i].setText(tabs[i]);
+      boolean active = i == tab;
+      style(navButtons[i], active ? 0xffcdeee4 : 0x00000000, 22, 0);
+      navButtons[i].setTextColor(active ? 0xff005144 : 0xff46534e);
+      navButtons[i].setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+    }
   }
 
   ScrollView scroll;
@@ -290,61 +361,132 @@ public class Main extends Activity {
   LinearLayout col() {
     LinearLayout l = new LinearLayout(this);
     l.setOrientation(LinearLayout.VERTICAL);
-    l.setPadding(dp(16), dp(10), dp(16), dp(12));
+    l.setPadding(dp(16), dp(12), dp(16), dp(12));
+    return l;
+  }
+
+  LinearLayout row() {
+    LinearLayout l = new LinearLayout(this);
+    l.setOrientation(LinearLayout.HORIZONTAL);
+    l.setGravity(Gravity.CENTER_VERTICAL);
     return l;
   }
 
   void style(View v, int color) {
+    style(v, color, 22, 0);
+  }
+
+  void style(View v, int color, int radiusDp, int strokeColor) {
     GradientDrawable d = new GradientDrawable();
     d.setColor(color);
-    d.setCornerRadius(dp(16));
+    d.setCornerRadius(dp(radiusDp));
+    if (strokeColor != 0) d.setStroke(Math.max(1, dp(1)), strokeColor);
     v.setBackground(d);
   }
 
-  TextView line(LinearLayout l, String s, int size) {
+  TextView line(LinearLayout l, String s, float size) {
     TextView t = new TextView(this);
     t.setTextSize(size);
-    t.setTextColor(0xff163f39);
+    t.setTextColor(0xff141d1a);
     t.setText(s);
-    t.setPadding(dp(6), dp(7), dp(6), dp(7));
+    t.setPadding(dp(4), dp(5), dp(4), dp(5));
     l.addView(t, -1, -2);
     return t;
   }
 
+  TextView muted(LinearLayout l, String s, float size) {
+    TextView tv = line(l, s, size);
+    tv.setTextColor(0xff55635d);
+    return tv;
+  }
+
+  TextView badge(LinearLayout l, String text, int bg, int fg) {
+    TextView tv = new TextView(this);
+    tv.setText(text);
+    tv.setTextSize(12);
+    tv.setTextColor(fg);
+    tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    tv.setPadding(dp(10), dp(4), dp(10), dp(4));
+    style(tv, bg, 16, 0);
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+    lp.setMargins(0, 0, dp(6), 0);
+    l.addView(tv, lp);
+    return tv;
+  }
+
   Button button(LinearLayout l, String s, Runnable r) {
+    return pillButton(l, s, 0xff006b5b, 0xffffffff, r);
+  }
+
+  Button tonalButton(LinearLayout l, String s, Runnable r) {
+    return pillButton(l, s, 0xffcdeee4, 0xff005144, r);
+  }
+
+  Button subtleButton(LinearLayout l, String s, Runnable r) {
+    return pillButton(l, s, 0xffe8f1ed, 0xff283530, r);
+  }
+
+  Button pillButton(LinearLayout l, String s, int bg, int fg, Runnable r) {
     Button b = new Button(this);
     b.setText(s);
-    b.setTextSize(14);
-    b.setPadding(dp(3), dp(7), dp(3), dp(7));
+    b.setTextSize(13.5f);
+    b.setPadding(dp(14), dp(10), dp(14), dp(10));
+    b.setMinimumHeight(dp(42));
+    b.setMinHeight(dp(42));
     b.setAllCaps(false);
-    b.setTextColor(0xffffffff);
-    style(b, 0xff117965);
+    b.setTextColor(fg);
+    b.setStateListAnimator(null);
+    style(b, bg, 22, 0);
     b.setOnClickListener(v -> r.run());
-    LinearLayout.LayoutParams lp =
-        new LinearLayout.LayoutParams(
-            l.getOrientation() == LinearLayout.HORIZONTAL ? 0 : -1,
-            -2,
-            l.getOrientation() == LinearLayout.HORIZONTAL ? 1 : 0);
-    lp.setMargins(4, 7, 4, 7);
+    boolean horiz = l.getOrientation() == LinearLayout.HORIZONTAL;
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(horiz ? 0 : -1, -2, horiz ? 1 : 0);
+    lp.setMargins(dp(3), dp(5), dp(3), dp(5));
+    l.addView(b, lp);
+    return b;
+  }
+
+  Button chipButton(LinearLayout l, String s, int bg, int fg, Runnable r) {
+    Button b = new Button(this);
+    b.setText(s);
+    b.setTextSize(13);
+    b.setPadding(dp(14), dp(7), dp(14), dp(7));
+    b.setMinimumHeight(dp(36));
+    b.setMinHeight(dp(36));
+    b.setMinWidth(0);
+    b.setMinimumWidth(0);
+    b.setAllCaps(false);
+    b.setTextColor(fg);
+    b.setStateListAnimator(null);
+    style(b, bg, 18, bg == 0xffffffff ? 0xffdce6e2 : 0);
+    b.setOnClickListener(v -> r.run());
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+    lp.setMargins(0, dp(3), dp(8), dp(3));
     l.addView(b, lp);
     return b;
   }
 
   LinearLayout card() {
     LinearLayout c = col();
-    style(c, 0xffffffff);
+    style(c, 0xffffffff, 24, 0xffe3ece8);
     body.addView(c, -1, -2);
     body.addView(new View(this), 1, dp(12));
     return c;
   }
 
   EditText field(LinearLayout l, String label, String value) {
-    line(l, label, 13);
+    TextView lbl = line(l, label, 12.5f);
+    lbl.setTextColor(0xff46534e);
+    lbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
     EditText e = new EditText(this);
     e.setSingleLine();
     e.setText(value);
-    e.setTextSize(17);
-    l.addView(e, -1, -2);
+    e.setTextSize(16);
+    e.setTextColor(0xff141d1a);
+    e.setPadding(dp(12), dp(10), dp(12), dp(10));
+    style(e, 0xffffffff, 14, 0xffd4e0db);
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+    lp.setMargins(0, 0, 0, dp(6));
+    l.addView(e, lp);
     return e;
   }
 
@@ -353,10 +495,15 @@ public class Main extends Activity {
   }
 
   Spinner select(LinearLayout l, String title, String[] options, String[] labels, String current) {
-    line(l, title, 14);
+    TextView lbl = line(l, title, 12.5f);
+    lbl.setTextColor(0xff46534e);
+    lbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
     Spinner s = new Spinner(this);
     setOptions(s, options, labels, current);
-    l.addView(s, -1, dp(48));
+    style(s, 0xffffffff, 14, 0xffd4e0db);
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(48));
+    lp.setMargins(0, 0, 0, dp(6));
+    l.addView(s, lp);
     return s;
   }
 
@@ -415,35 +562,82 @@ public class Main extends Activity {
         toast(t("ตรวจรายการเก่าก่อนใช้งาน", "Review old entries before use"));
       }
     }
-    LinearLayout root = col();
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
     root.setOnApplyWindowInsetsListener(
         (view, insets) -> {
           view.setPadding(
-              dp(6) + insets.getSystemWindowInsetLeft(),
+              insets.getSystemWindowInsetLeft(),
               insets.getSystemWindowInsetTop(),
-              dp(6) + insets.getSystemWindowInsetRight(),
+              insets.getSystemWindowInsetRight(),
               insets.getSystemWindowInsetBottom());
           return insets.consumeSystemWindowInsets();
         });
-    root.setBackgroundColor(0xfff3f7f2);
-    heading = line(root, t("จดกัน", "JotGun"), 22);
+    root.setBackgroundColor(0xfff4f8f6);
+    LinearLayout header = row();
+    header.setPadding(dp(16), dp(12), dp(16), dp(8));
+    ImageView logo = new ImageView(this);
+    logo.setImageResource(R.drawable.jotgun);
+    logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+    style(logo, 0xffdff5ed, 12, 0);
+    logo.setClipToOutline(true);
+    LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+    logoLp.setMargins(0, 0, dp(10), 0);
+    header.addView(logo, logoLp);
+    LinearLayout titleCol = new LinearLayout(this);
+    titleCol.setOrientation(LinearLayout.VERTICAL);
+    heading = new TextView(this);
+    heading.setText(t("จดกัน", "JotGun"));
+    heading.setTextSize(19);
+    heading.setTextColor(0xff141d1a);
+    heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    titleCol.addView(heading, -1, -2);
+    subStatus = new TextView(this);
+    subStatus.setTextSize(12);
+    subStatus.setTextColor(0xff006b5b);
+    titleCol.addView(subStatus, -1, -2);
+    header.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1));
+    memberPill = new TextView(this);
+    memberPill.setTextSize(12.5f);
+    memberPill.setTextColor(0xff005144);
+    memberPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    memberPill.setPadding(dp(12), dp(6), dp(12), dp(6));
+    style(memberPill, 0xffe6f1ec, 18, 0);
+    memberPill.setOnClickListener(
+        v -> {
+          tab = 3;
+          render();
+          scroll.scrollTo(0, 0);
+        });
+    header.addView(memberPill, -2, -2);
+    root.addView(header, -1, -2);
     scroll = new ScrollView(this);
     body = col();
+    body.setPadding(dp(14), dp(4), dp(14), dp(16));
     scroll.addView(body);
     root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-    LinearLayout nav = new LinearLayout(this);
-    root.addView(nav);
+    View navDivider = new View(this);
+    navDivider.setBackgroundColor(0xffdce7e2);
+    root.addView(navDivider, -1, Math.max(1, dp(1)));
+    LinearLayout nav = row();
+    nav.setBackgroundColor(0xffedf4f1);
+    nav.setPadding(dp(8), dp(6), dp(8), dp(8));
+    root.addView(nav, -1, -2);
     for (int i = 0; i < 4; i++) {
       int x = i;
       navButtons[i] =
-          button(
+          pillButton(
               nav,
               "",
+              0x00000000,
+              0xff46534e,
               () -> {
                 tab = x;
                 render();
                 scroll.scrollTo(0, 0);
               });
+      navButtons[i].setPadding(dp(4), dp(8), dp(4), dp(8));
+      navButtons[i].setTextSize(13);
     }
     updateNavLabels();
     setContentView(root);
@@ -597,14 +791,12 @@ public class Main extends Activity {
 
   void render() {
     if (isDestroyed() || isFinishing()) return;
-    heading.setText(
-        t("จดกัน", "JotGun")
-            + "   /   "
-            + member()
-            + (p.contains("sheet") ? t(" • กลุ่ม", " • Group") : t(" • ในเครื่อง", " • Local")));
-    body.removeAllViews();
+    boolean groupMode = p.contains("sheet");
+    heading.setText(t("จดกัน", "JotGun"));
     String currentStatus = status.isEmpty() ? t("ข้อมูลในเครื่อง", "Local data") : status;
-    line(body, currentStatus + (syncing ? t(" • กำลังซิงก์", " • Syncing") : ""), 13);
+    subStatus.setText("● " + currentStatus + (syncing ? t(" • กำลังซิงก์", " • Syncing") : ""));
+    memberPill.setText(member() + (groupMode ? t(" • กลุ่ม", " • Group") : t(" • ในเครื่อง", " • Local")));
+    body.removeAllViews();
     try {
       Map<String, JSONObject> all = new LinkedHashMap<>();
       JSONArray cache = new JSONArray(p.getString("cache", "[]"));
@@ -622,6 +814,8 @@ public class Main extends Activity {
           pending++;
         }
       }
+      lastInboxCount = inbox.size();
+      updateNavLabels();
       List<JSONObject> rows = new ArrayList<>(all.values());
       rows.sort((a, b) -> b.optString("date").compareTo(a.optString("date")));
       if (tab == 0) {
@@ -635,59 +829,188 @@ public class Main extends Activity {
           total += n;
           if (r.optString("date").startsWith(YearMonth.now().toString())) month += n;
         }
-        LinearLayout hero = card();
-        style(hero, 0xff153e37);
-        line(hero, t("ค่าใช้จ่ายเดือนนี้", "This month's expenses"), 15).setTextColor(0xffccf5af);
-        line(hero, baht(month), 32).setTextColor(-1);
-        line(hero, t("ทุกเดือน   ", "All time   ") + baht(total), 16).setTextColor(-1);
         String[] roster = names();
-        for (int i = 0; i < roster.length; i++)
-          if (!roster[i].isEmpty() || group.costs[i] != 0)
-            line(hero, roster[i] + "   " + baht(group.costs[i]), 15).setTextColor(-1);
-        LinearLayout d = card();
+        LinearLayout hero = card();
+        LinearLayout heroTop = row();
+        TextView heroTitle = new TextView(this);
+        heroTitle.setText(t("ค่าใช้จ่ายเดือนนี้", "This month's expenses"));
+        heroTitle.setTextSize(15);
+        heroTitle.setTextColor(0xff141d1a);
+        heroTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        heroTop.addView(heroTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        badge(heroTop, YearMonth.now().toString(), 0xffe6f4ef, 0xff006b5b);
+        hero.addView(heroTop, -1, -2);
+        DonutRingView ring =
+            new DonutRingView(
+                this,
+                group.costs,
+                baht(month),
+                t("สะสม ", "All time ") + baht(total));
+        LinearLayout.LayoutParams ringLp = new LinearLayout.LayoutParams(dp(186), dp(186));
+        ringLp.gravity = Gravity.CENTER_HORIZONTAL;
+        ringLp.setMargins(0, dp(8), 0, dp(8));
+        hero.addView(ring, ringLp);
+        HorizontalScrollView memberScroll = new HorizontalScrollView(this);
+        memberScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout memberRow = row();
+        for (int i = 0; i < roster.length; i++) {
+          if (roster[i].isEmpty() && group.costs[i] == 0) continue;
+          LinearLayout tile = new LinearLayout(this);
+          tile.setOrientation(LinearLayout.VERTICAL);
+          tile.setGravity(Gravity.CENTER);
+          tile.setPadding(dp(12), dp(8), dp(12), dp(8));
+          style(tile, 0xfff4f8f6, 16, 0xffe3ece8);
+          LinearLayout nameRow = row();
+          View dot = new View(this);
+          style(dot, RING_COLORS[i % RING_COLORS.length], 6, 0);
+          LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
+          dotLp.setMargins(0, 0, dp(5), 0);
+          nameRow.addView(dot, dotLp);
+          TextView nm = new TextView(this);
+          nm.setText(roster[i]);
+          nm.setTextSize(12);
+          nm.setTextColor(0xff46534e);
+          nameRow.addView(nm, -2, -2);
+          tile.addView(nameRow, -2, -2);
+          TextView val = new TextView(this);
+          val.setText(baht(group.costs[i]));
+          val.setTextSize(13);
+          val.setTextColor(0xff141d1a);
+          val.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          tile.addView(val, -2, -2);
+          LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-2, -2);
+          tLp.setMargins(0, 0, dp(8), 0);
+          memberRow.addView(tile, tLp);
+        }
+        memberScroll.addView(memberRow);
+        hero.addView(memberScroll, -1, -2);
+
         List<long[]> transfers = group.transfers();
-        line(
-            d,
-            transfers.isEmpty()
-                ? t("ไม่มีเงินค้างกัน", "All settled up")
-                : t("แนะนำการคืนเงินสุทธิ", "Suggested net settlements"),
-            18);
-        for (long[] tr : transfers)
-          line(d, roster[(int) tr[0]] + " → " + roster[(int) tr[1]] + "   " + baht(tr[2]), 16);
-        line(
-            d,
-            t(
-                "ทุกเดือน • รวมรายการรอส่ง " + pending + " รายการ",
-                "All time • " + pending + " pending upload"),
-            13);
-        button(body, t("＋ เพิ่มรายการ", "＋ Add entry"), () -> edit(new JSONObject()));
-        button(
-            body,
-            t("ตรวจสลิปรอยืนยัน  ", "Review pending slips  ") + inbox.size(),
-            () -> {
+        long settleTotal = 0;
+        for (long[] tr : transfers) settleTotal += tr[2];
+        LinearLayout metrics = row();
+        LinearLayout slipTile = col();
+        style(slipTile, 0xffffffff, 24, 0xffe3ece8);
+        slipTile.setOnClickListener(
+            v -> {
               tab = 1;
               render();
+              scroll.scrollTo(0, 0);
             });
+        badge(slipTile, t("สลิปรอยืนยัน", "Pending slips"), 0xffefe8fb, 0xff6246b0);
+        TextView slipNum = line(slipTile, inbox.size() + t(" ใบ", " slips"), 20);
+        slipNum.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        TextView slipGo = line(slipTile, t("แตะเพื่อตรวจสอบ →", "Tap to review →"), 12);
+        slipGo.setTextColor(0xff6246b0);
+        LinearLayout.LayoutParams mLeft = new LinearLayout.LayoutParams(0, -2, 1);
+        mLeft.setMargins(0, 0, dp(6), dp(12));
+        metrics.addView(slipTile, mLeft);
+
+        LinearLayout settleTile = col();
+        style(settleTile, 0xffffffff, 24, 0xffe3ece8);
+        badge(settleTile, t("เคลียร์หนี้สุทธิ", "Net settlement"), 0xfffef1df, 0xffb25e09);
+        TextView settleNum =
+            line(
+                settleTile,
+                transfers.isEmpty() ? t("ครบแล้ว", "Settled") : baht(settleTotal),
+                20);
+        settleNum.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        TextView settleSub =
+            line(
+                settleTile,
+                transfers.isEmpty()
+                    ? t("ไม่มีเงินค้างกัน", "All settled up")
+                    : transfers.size() + t(" รายการค้าง", " transfer(s)"),
+                12);
+        settleSub.setTextColor(0xffb25e09);
+        LinearLayout.LayoutParams mRight = new LinearLayout.LayoutParams(0, -2, 1);
+        mRight.setMargins(dp(6), 0, 0, dp(12));
+        metrics.addView(settleTile, mRight);
+        body.addView(metrics, -1, -2);
+
+        if (!transfers.isEmpty() || pending > 0) {
+          LinearLayout d = card();
+          TextView st =
+              line(
+                  d,
+                  transfers.isEmpty()
+                      ? t("สถานะซิงก์", "Sync status")
+                      : t("แนะนำการคืนเงินสุทธิ", "Suggested net settlements"),
+                  15);
+          st.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          for (long[] tr : transfers) {
+            LinearLayout item = row();
+            item.setPadding(dp(12), dp(10), dp(12), dp(10));
+            style(item, 0xfff4f8f6, 16, 0);
+            TextView who = new TextView(this);
+            who.setText(roster[(int) tr[0]] + " → " + roster[(int) tr[1]]);
+            who.setTextSize(14);
+            who.setTextColor(0xff141d1a);
+            who.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            item.addView(who, new LinearLayout.LayoutParams(0, -2, 1));
+            TextView amt = new TextView(this);
+            amt.setText(baht(tr[2]));
+            amt.setTextSize(14);
+            amt.setTextColor(0xff006b5b);
+            amt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            item.addView(amt, -2, -2);
+            LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(-1, -2);
+            iLp.setMargins(0, dp(4), 0, dp(4));
+            d.addView(item, iLp);
+          }
+          muted(
+              d,
+              t(
+                  "ทุกเดือน • รวมรายการรอส่ง " + pending + " รายการ",
+                  "All time • " + pending + " pending upload"),
+              12);
+        }
+        button(body, t("＋ เพิ่มรายการ", "＋ Add entry"), () -> edit(new JSONObject()));
       } else if (tab == 1) {
-        line(
-            body,
-            t("รอยืนยัน  " + inbox.size() + " รูป", "Pending review  " + inbox.size()),
-            23);
-        line(body, scanStatus, 13);
-        button(
-            body,
-            t("เลือกรูปสลิป", "Pick slip image"),
+        LinearLayout ctrl = card();
+        LinearLayout top = row();
+        TextView title = new TextView(this);
+        title.setText(t("รอยืนยัน " + inbox.size() + " รูป", "Pending review (" + inbox.size() + ")"));
+        title.setTextSize(17);
+        title.setTextColor(0xff141d1a);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        if (p.contains("since")) badge(top, t("อัตโนมัติ: เปิด", "Auto: On"), 0xffe6f4ef, 0xff006b5b);
+        ctrl.addView(top, -1, -2);
+        if (!scanStatus.isEmpty()) muted(ctrl, scanStatus, 13);
+        HorizontalScrollView actionsScroll = new HorizontalScrollView(this);
+        actionsScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout actions = row();
+        chipButton(
+            actions,
+            t("＋ เลือกรูปสลิป", "＋ Pick slip"),
+            0xff006b5b,
+            0xffffffff,
             () ->
                 startActivityForResult(
                     new Intent(Intent.ACTION_OPEN_DOCUMENT)
                         .setType("image/*")
                         .addCategory(Intent.CATEGORY_OPENABLE),
                     1));
-        button(
-            body,
-            t(
-                "เปิดตรวจรูปเมื่อเข้าแอป / เพิ่มสิทธิ์",
-                "Auto-scan on open / Add photo permission"),
+        chipButton(
+            actions,
+            p.contains("slipFolder")
+                ? t("เปลี่ยนโฟลเดอร์สลิป", "Change folder")
+                : t("เลือกโฟลเดอร์สลิป เช่น SCB", "Select slip folder"),
+            0xffe8f1ed,
+            0xff1f332d,
+            () ->
+                startActivityForResult(
+                    new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
+                    3));
+        chipButton(
+            actions,
+            t("ตรวจอัตโนมัติ / เพิ่มสิทธิ์", "Auto-scan / Permission"),
+            0xffe8f1ed,
+            0xff1f332d,
             () ->
                 new AlertDialog.Builder(this)
                     .setTitle(t("อ่านรูปในเครื่องตั้งแต่เมื่อไร", "Scan device photos since"))
@@ -709,32 +1032,24 @@ public class Main extends Activity {
                               2);
                         })
                     .show());
-        button(
-            body,
-            p.contains("slipFolder")
-                ? t("เปลี่ยนโฟลเดอร์สลิป", "Change slip folder")
-                : t("เลือกโฟลเดอร์สลิป เช่น SCB", "Select slip folder (e.g. SCB)"),
-            () ->
-                startActivityForResult(
-                    new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                        .addFlags(
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
-                    3));
-        line(
-            body,
+        actionsScroll.addView(actions);
+        LinearLayout.LayoutParams asLp = new LinearLayout.LayoutParams(-1, -2);
+        asLp.setMargins(0, dp(6), 0, dp(4));
+        ctrl.addView(actionsScroll, asLp);
+        muted(
+            ctrl,
             t(
                 "เลือกเฉพาะโฟลเดอร์สลิป • รูปทุกใบในโฟลเดอร์โดยตรงที่อยู่ในช่วงตรวจจะเข้าคิวให้ยืนยัน",
                 "Choose a slip folder only • All direct images in range will be queued for review"),
-            13);
+            12);
         if (p.contains("slipFolder")) {
-          line(
-              body,
+          muted(
+              ctrl,
               t("โฟลเดอร์ที่เลือก • ", "Selected folder • ")
                   + Uri.parse(p.getString("slipFolder", "")).getLastPathSegment(),
-              13);
-          button(
-              body,
+              12);
+          subtleButton(
+              ctrl,
               t("ยกเลิกการเลือกโฟลเดอร์", "Clear selected folder"),
               () -> {
                 String old = p.getString("slipFolder", "");
@@ -744,17 +1059,17 @@ public class Main extends Activity {
               });
         }
         if (p.contains("since")) {
-          line(
-              body,
+          muted(
+              ctrl,
               t("เริ่มตรวจ ", "Scanning since ")
                   + Instant.ofEpochSecond(p.getLong("since", 0))
                       .atZone(ZoneId.systemDefault())
                       .toLocalDate(),
-              13);
+              12);
           if (checkSelfPermission(permission())
               != android.content.pm.PackageManager.PERMISSION_GRANTED)
-            line(
-                body,
+            muted(
+                ctrl,
                 canReadGallery(this)
                     ? t(
                         "Android ให้ดูเฉพาะรูปที่เลือก • เพิ่มสิทธิ์หรือเลือกโฟลเดอร์สลิป",
@@ -762,30 +1077,43 @@ public class Main extends Activity {
                     : t(
                         "ไม่มีสิทธิ์คลังรูป • ตรวจได้เฉพาะโฟลเดอร์ที่เลือก",
                         "No gallery permission • Scanning selected folder only"),
-                13);
-          button(body, t("ตรวจต่อ", "Scan more"), () -> scan(null));
-          button(
-              body,
+                12);
+          LinearLayout scanBtns = row();
+          tonalButton(scanBtns, t("ตรวจต่อ", "Scan more"), () -> scan(null));
+          subtleButton(
+              scanBtns,
               t("หยุดตรวจอัตโนมัติ", "Stop auto-scan"),
               () -> {
                 p.edit().remove("since").apply();
                 render();
               });
+          ctrl.addView(scanBtns, -1, -2);
         }
         for (JSONObject r : inbox) {
           LinearLayout c = card();
-          line(
-              c,
-              bankLabel(r.optString("bank"))
-                  + "  "
-                  + r.optString("amount")
-                  + t(" บาท   ", " THB   ")
-                  + r.optString("date"),
-              17);
-          button(c, t("ตรวจรูปและยืนยัน", "Review & confirm"), () -> edit(r));
-          button(
-              c,
-              t("ข้ามรูปนี้", "Skip image"),
+          LinearLayout head = row();
+          String bName = bankLabel(r.optString("bank"));
+          badge(
+              head,
+              bName.isEmpty() ? "SLIP" : bName,
+              0xffefe8fb,
+              0xff6246b0);
+          TextView amt = new TextView(this);
+          amt.setText(
+              (r.optString("amount").isEmpty() ? "—" : "฿" + r.optString("amount"))
+                  + (r.optString("date").isEmpty() ? "" : "  •  " + r.optString("date")));
+          amt.setTextSize(16);
+          amt.setTextColor(0xff141d1a);
+          amt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          head.addView(amt, new LinearLayout.LayoutParams(0, -2, 1));
+          c.addView(head, -1, -2);
+          String dest = r.optString("destination");
+          if (!dest.isEmpty()) muted(c, t("ปลายทาง: ", "To: ") + dest, 13);
+          LinearLayout btnRow = row();
+          tonalButton(btnRow, t("ตรวจรูปและยืนยัน", "Review & confirm"), () -> edit(r));
+          subtleButton(
+              btnRow,
+              t("ข้ามรูปนี้", "Skip"),
               () -> {
                 String id = r.optString("photo");
                 p.edit().putString(id, "").apply();
@@ -793,14 +1121,59 @@ public class Main extends Activity {
                     .contains(id)) new File(getFilesDir(), id + ".jpg").delete();
                 render();
               });
+          c.addView(btnRow, -1, -2);
         }
       } else if (tab == 2) {
-        button(body, t("รีเฟรช Google Sheets", "Refresh Google Sheets"), this::sync);
+        HorizontalScrollView filterScroll = new HorizontalScrollView(this);
+        filterScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout filters = row();
+        String[] filterLabels = {
+          t("ทั้งหมด", "All"),
+          t("ค่าใช้จ่าย", "Expense"),
+          t("คืนเงิน", "Settlement"),
+          "Transfer"
+        };
+        for (int i = 0; i < filterLabels.length; i++) {
+          int idx = i;
+          boolean active = entryFilter == idx;
+          chipButton(
+              filters,
+              filterLabels[i],
+              active ? 0xff006b5b : 0xffffffff,
+              active ? 0xffffffff : 0xff3f4d47,
+              () -> {
+                entryFilter = idx;
+                render();
+              });
+        }
+        chipButton(filters, t("รีเฟรช", "Refresh"), 0xffcdeee4, 0xff005144, this::sync);
+        filterScroll.addView(filters);
+        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(-1, -2);
+        fLp.setMargins(0, 0, 0, dp(10));
+        body.addView(filterScroll, fLp);
         for (JSONObject r : rows) {
+          String type = r.optString("type");
+          if (entryFilter == 1 && !"expense".equals(type)) continue;
+          if (entryFilter == 2 && !"settlement".equals(type)) continue;
+          if (entryFilter == 3 && !"transfer".equals(type)) continue;
           String id = r.getString("id");
           LinearLayout c = card();
-          line(c, r.optString("description") + "   " + baht(cents(r.getString("amount"))), 18);
-          line(
+          LinearLayout top = row();
+          TextView desc = new TextView(this);
+          desc.setText(r.optString("description"));
+          desc.setTextSize(16);
+          desc.setTextColor(0xff141d1a);
+          desc.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          top.addView(desc, new LinearLayout.LayoutParams(0, -2, 1));
+          TextView amt = new TextView(this);
+          amt.setText(baht(cents(r.getString("amount"))));
+          amt.setTextSize(16);
+          amt.setTextColor("settlement".equals(type) ? 0xff006b5b : 0xff141d1a);
+          amt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          top.addView(amt, -2, -2);
+          c.addView(top, -1, -2);
+          String catName = r.optString("category");
+          muted(
               c,
               r.optString("date")
                   + " • "
@@ -809,16 +1182,19 @@ public class Main extends Activity {
                   + describe(r)
                   + "\n"
                   + r.optString("source")
-                  + "   "
-                  + methodLabel(r.optString("payment_method"))
-                  + "   "
-                  + bankLabel(r.optString("bank"))
+                  + (catName.isEmpty() ? "" : " • " + catName)
+                  + (r.optString("payment_method").isEmpty()
+                      ? ""
+                      : " • " + methodLabel(r.optString("payment_method")))
+                  + (r.optString("bank").isEmpty() ? "" : " • " + bankLabel(r.optString("bank")))
                   + (r.optString("status").equals("void") ? t(" • ยกเลิก", " • Void") : ""),
-              14);
+              13);
           if (p.getBoolean("conflict-" + id, false))
-            button(
+            pillButton(
                 c,
                 t("ข้อมูลชนกัน • ตรวจสอบ", "Conflict • Review"),
+                0xfffde8e8,
+                0xffb42318,
                 () ->
                     new AlertDialog.Builder(this)
                         .setMessage(
@@ -834,15 +1210,54 @@ public class Main extends Activity {
                         .setNegativeButton(t("กลับ", "Cancel"), null)
                         .show());
           else if (p.contains("out-" + id) && p.contains("url"))
-            line(c, t("รอส่ง", "Pending sync"), 13);
-          else button(c, t("ดู / แก้ไข", "View / Edit"), () -> edit(r));
+            muted(c, t("รอส่ง", "Pending sync"), 12);
+          else subtleButton(c, t("ดู / แก้ไข", "View / Edit"), () -> edit(r));
         }
       } else {
-        line(body, t("ตั้งค่าเครื่องนี้", "Device settings"), 22);
-        button(body, t("ภาษา • ไทย", "Language • English"), this::chooseLanguage);
-        boolean groupMode = p.contains("sheet");
+        LinearLayout gen = card();
+        TextView genTitle = line(gen, t("ทั่วไป", "General"), 15);
+        genTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        tonalButton(gen, t("ภาษา • ไทย", "Language • English"), this::chooseLanguage);
+        muted(
+            gen,
+            groupMode
+                ? t("กลุ่ม Google Sheets", "Google Sheets group")
+                : t(
+                    "ใช้ในเครื่อง • รายการส่วนตัวจะไม่ถูกส่งเข้ากลุ่ม",
+                    "Local mode • Private entries stay on this device"),
+            13);
+        if (getSharedPreferences("shared", 0).contains("sheet"))
+          subtleButton(
+              gen,
+              groupMode
+                  ? t("ดูรายการส่วนตัวในเครื่อง", "Switch to local entries")
+                  : t("กลับเข้ากลุ่ม", "Back to group"),
+              () -> {
+                if (syncing || scanning) {
+                  toast(t("รอประมวลผลเสร็จก่อน", "Please wait for the current task to finish"));
+                  return;
+                }
+                getSharedPreferences("mode", 0).edit().putBoolean("group", !groupMode).commit();
+                recreate();
+              });
+        if (p.contains("sheet"))
+          subtleButton(
+              gen,
+              t("เปิด Google Sheets", "Open Google Sheets"),
+              () ->
+                  startActivity(
+                      new Intent(
+                          Intent.ACTION_VIEW,
+                          Uri.parse(
+                              "https://docs.google.com/spreadsheets/d/"
+                                  + p.getString("sheet", "")
+                                  + "/edit"))));
+
+        LinearLayout catCard = card();
+        TextView catTitle = line(catCard, t("หมวดหมู่", "Categories"), 15);
+        catTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         button(
-            body,
+            catCard,
             (groupMode
                     ? t("จัดการหมวดของกลุ่ม", "Manage group categories")
                     : t("จัดการหมวดส่วนตัว", "Manage local categories"))
@@ -879,68 +1294,38 @@ public class Main extends Activity {
                     + "\n"
                     + String.join(" • ", categories());
           }
-          line(body, info, 14);
-          button(
-              body,
+          muted(catCard, info, 13);
+          subtleButton(
+              catCard,
               t("ซิงก์อีกครั้ง", "Sync again"),
               () -> {
                 sync();
                 render();
               });
         }
-        line(
-            body,
-            groupMode
-                ? t("กลุ่ม Google Sheets", "Google Sheets group")
-                : t(
-                    "ใช้ในเครื่อง • รายการส่วนตัวจะไม่ถูกส่งเข้ากลุ่ม",
-                    "Local mode • Private entries stay on this device"),
-            14);
-        if (getSharedPreferences("shared", 0).contains("sheet"))
-          button(
-              body,
-              groupMode
-                  ? t("ดูรายการส่วนตัวในเครื่อง", "Switch to local entries")
-                  : t("กลับเข้ากลุ่ม", "Back to group"),
-              () -> {
-                if (syncing || scanning) {
-                  toast(t("รอประมวลผลเสร็จก่อน", "Please wait for the current task to finish"));
-                  return;
-                }
-                getSharedPreferences("mode", 0).edit().putBoolean("group", !groupMode).commit();
-                recreate();
-              });
-        if (p.contains("sheet"))
-          button(
-              body,
-              t("เปิด Google Sheets", "Open Google Sheets"),
-              () ->
-                  startActivity(
-                      new Intent(
-                          Intent.ACTION_VIEW,
-                          Uri.parse(
-                              "https://docs.google.com/spreadsheets/d/"
-                                  + p.getString("sheet", "")
-                                  + "/edit"))));
-        line(body, t("สมาชิก ", "Members ") + names().length + " / 5", 18);
+
+        LinearLayout memCard = card();
+        TextView memTitle = line(memCard, t("สมาชิก ", "Members ") + names().length + " / 5", 15);
+        memTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         for (String name : names()) {
           if (p.getBoolean("owner", false))
-            button(body, t("เปลี่ยนชื่อ • ", "Rename • ") + name, () -> invite(name));
-          else line(body, name, 16);
+            subtleButton(memCard, t("เปลี่ยนชื่อ • ", "Rename • ") + name, () -> invite(name));
+          else line(memCard, "• " + name, 14);
         }
         if (!p.contains("sheet"))
-          button(body, t("ตั้งชื่อในเครื่อง", "Edit local names"), this::localNames);
+          subtleButton(memCard, t("ตั้งชื่อในเครื่อง", "Edit local names"), this::localNames);
         if (p.getBoolean("owner", false))
           button(
-              body,
+              memCard,
               names().length == 5
                   ? t("ส่งคำเชิญซ้ำ", "Resend invite")
                   : t("เชิญสมาชิกด้วย Gmail", "Invite member via Gmail"),
               () -> invite(""));
-        button(body, t("วางลิงก์เชิญ", "Paste invite link"), this::paste);
+        tonalButton(memCard, t("วางลิงก์เชิญ", "Paste invite link"), this::paste);
 
-        line(
-            body,
+        LinearLayout about = card();
+        muted(
+            about,
             t(
                 "รูปอยู่ในเครื่องเท่านั้น • แชร์ข้อมูลรายการผ่านชีตเมื่อเชื่อมต่อแล้ว\n"
                     + "Slip = อ่านสลิป\n"
@@ -950,7 +1335,7 @@ public class Main extends Activity {
                     + "Slip = Scanned from slip\n"
                     + "App = Added in app\n"
                     + "Sheet = Added directly in Sheet"),
-            15);
+            13);
       }
     } catch (Exception e) {
       line(body, t("ตรวจข้อมูลรายการในชีต", "Check entry data in Google Sheets"), 15);
@@ -1161,26 +1546,91 @@ public class Main extends Activity {
         .show();
   }
 
+  void viewSlip(String receipt) {
+    try {
+      Bitmap bmp =
+          Photos.decode(this, Uri.fromFile(new File(getFilesDir(), receipt + ".jpg")), 2400);
+      Dialog viewer = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+      FrameLayout root = new FrameLayout(this);
+      root.setBackgroundColor(0xff0e1513);
+      ScrollView sv = new ScrollView(this);
+      sv.setFillViewport(true);
+      HorizontalScrollView hsv = new HorizontalScrollView(this);
+      hsv.setFillViewport(true);
+      ImageView full = new ImageView(this);
+      full.setImageBitmap(bmp);
+      full.setScaleType(ImageView.ScaleType.FIT_CENTER);
+      full.setAdjustViewBounds(true);
+      boolean[] zoomed = {false};
+      int screenW = getResources().getDisplayMetrics().widthPixels;
+      int screenH = getResources().getDisplayMetrics().heightPixels;
+      full.setLayoutParams(new FrameLayout.LayoutParams(screenW, screenH));
+      full.setOnClickListener(
+          v -> {
+            zoomed[0] = !zoomed[0];
+            int factor = zoomed[0] ? 2 : 1;
+            full.setLayoutParams(new FrameLayout.LayoutParams(screenW * factor, screenH * factor));
+            full.requestLayout();
+          });
+      hsv.addView(full);
+      sv.addView(hsv);
+      root.addView(sv, -1, -1);
+      TextView close = new TextView(this);
+      close.setText(t("✕ ปิด • แตะรูปเพื่อซูม", "✕ Close • Tap image to zoom"));
+      close.setTextSize(13);
+      close.setTextColor(0xffffffff);
+      close.setPadding(dp(16), dp(10), dp(16), dp(10));
+      style(close, 0xcc141d1a, 20, 0x55ffffff);
+      close.setOnClickListener(v -> viewer.dismiss());
+      FrameLayout.LayoutParams cLp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+      cLp.setMargins(dp(16), dp(40), dp(16), dp(16));
+      root.addView(close, cLp);
+      viewer.setContentView(root);
+      viewer.show();
+    } catch (Exception e) {
+      toast(t("เปิดรูปไม่ได้", "Unable to open image"));
+    }
+  }
+
   void edit(JSONObject r) {
     boolean slip = r.has("photo"), existing = r.has("id");
     String origin = source(r.optString("source"), slip);
     LinearLayout l = col();
+    l.setBackgroundColor(0xfff4f8f6);
     ScrollView sv = new ScrollView(this);
     sv.addView(l);
     String receipt = slip ? r.optString("photo") : p.getString("receipt-" + r.optString("id"), "");
     if (!receipt.isEmpty()) {
+      FrameLayout previewBox = new FrameLayout(this);
+      style(previewBox, 0xffeef4f1, 20, 0xffdce6e2);
+      previewBox.setClipToOutline(true);
       ImageView iv = new ImageView(this);
+      iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
       try {
         iv.setImageBitmap(
             Photos.decode(this, Uri.fromFile(new File(getFilesDir(), receipt + ".jpg")), 1200));
       } catch (Exception e) {
         toast(t("เปิดรูปไม่ได้", "Unable to open image"));
       }
-      l.addView(iv, -1, dp(220));
-      line(
+      previewBox.addView(iv, -1, dp(220));
+      TextView zoomHint = new TextView(this);
+      zoomHint.setText(t("แตะเพื่อขยาย", "Tap to zoom"));
+      zoomHint.setTextSize(11.5f);
+      zoomHint.setTextColor(0xffffffff);
+      zoomHint.setPadding(dp(10), dp(4), dp(10), dp(4));
+      style(zoomHint, 0xb3141d1a, 14, 0);
+      FrameLayout.LayoutParams zLp =
+          new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+      zLp.setMargins(dp(10), dp(10), dp(10), dp(10));
+      previewBox.addView(zoomHint, zLp);
+      previewBox.setOnClickListener(v -> viewSlip(receipt));
+      LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(-1, dp(220));
+      pLp.setMargins(0, 0, 0, dp(6));
+      l.addView(previewBox, pLp);
+      muted(
           l,
           t("ตรวจยอด วันที่ และธนาคารผู้โอนก่อนบันทึก", "Verify amount, date, and sender bank before saving"),
-          14);
+          12.5f);
     }
     EditText title =
             field(l, t("รายการ", "Description"), r.optString("description", slip ? t("โอนเงิน", "Transfer") : "")),

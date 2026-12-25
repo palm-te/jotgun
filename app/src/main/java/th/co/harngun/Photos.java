@@ -91,6 +91,30 @@ class Photos {
     }
   }
 
+  // Re-scan the middle account/recipient band when full-page OCR misses the destination.
+  static String retryDestination(TessBaseAPI api, Bitmap original) {
+    int w = original.getWidth(), h = original.getHeight();
+    if (w < 240 || h < 320) return "";
+    int topY = (int) (h * .18f), botY = (int) (h * .70f);
+    int cropH = Math.max(1, botY - topY);
+    int width = Math.min(1600, w * 2);
+    int height = Math.min(1800, Math.max(1, Math.round((float) width * cropH / w)));
+    Bitmap mid = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+    Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    try {
+      new Canvas(mid)
+          .drawBitmap(original, new Rect(0, topY, w, botY), new Rect(0, 0, width, height), paint);
+      api.clear();
+      api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+      api.setImage(mid);
+      return Rules.destination(Objects.toString(api.getUTF8Text(), ""));
+    } finally {
+      api.clear();
+      api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
+      mid.recycle();
+    }
+  }
+
   static Rect timeLine(TessBaseAPI api) {
     ResultIterator it = api.getResultIterator();
     if (it == null) return null;
@@ -237,6 +261,8 @@ class Photos {
               if (Rules.candidate(images.get(key), amt, bank, text)) {
                 String day = Rules.date(text);
                 if (day.isEmpty()) day = retryDate(api, b, bank);
+                String dest = Rules.destination(text);
+                if (dest.isEmpty()) dest = retryDestination(api, b);
                 File f = new File(c.getFilesDir(), id + ".jpg");
                 try (OutputStream out = new FileOutputStream(f)) {
                   if (!b.compress(Bitmap.CompressFormat.JPEG, 92, out)) throw new IOException();
@@ -246,7 +272,7 @@ class Photos {
                         .put("photo", id)
                         .put("bank", bank)
                         .put("date", day)
-                        .put("destination", Rules.destination(text))
+                        .put("destination", dest)
                         .put("amount", amt);
                 p.edit().putString(id, j.toString()).commit();
               }

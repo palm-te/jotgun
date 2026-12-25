@@ -165,33 +165,121 @@ public class Rules {
     return "";
   }
 
+  private static final Pattern STOP_LINE =
+      Pattern.compile(
+          "(?i)^\\s*(?:จำนวนเงิน|ยอดเงิน|ค่าธรรมเนียม|รหัสรายการ|เลขที่รายการ|รหัสอ้างอิง|หมายเลขอ้างอิง|บันทึกช่วยจำ|สแกนตรวจสอบ|amount\\b|fee\\b|ref(?:erence)?\\b|transaction\\b|memo\\b|note\\b|balance\\b|คงเหลือ)");
+
+  private static final Pattern NOISE_LINE =
+      Pattern.compile(
+          "(?i)^\\s*(?:โอนเงินสำเร็จ|ชำระเงินสำเร็จ|จ่ายบิลสำเร็จ|รายการสำเร็จ|ทำรายการสำเร็จ|transfer\\s+successful|payment\\s+successful|completed|จาก|ต้นทาง|ผู้โอน|บัญชีต้นทาง|ธนาคารต้นทาง|from\\b|sender\\b|ถึง|ไปยัง|โอนไปยัง|โอนไป|ผู้รับ(?:เงิน)?|ปลายทาง|บัญชีปลายทาง|ธนาคารปลายทาง|เข้าบัญชี|ชำระให้|จ่ายบิล|ร้านค้า|ผู้ให้บริการ|to\\b|recipient\\b|payee\\b|receiver\\b|merchant\\b|biller\\b|pay\\s+to\\b|วันที่|เวลา|date\\b|time\\b)[:：\\s-]*$");
+
+  private static final Pattern BANK_ONLY =
+      Pattern.compile(
+          "(?i)^\\s*(?:ธนาคาร)?\\s*(?:กสิกร(?:ไทย)?|kasikorn(?:bank)?|kbank|k\\s*plus|ไทยพาณิชย์|siam commercial(?:\\s+bank)?|scb(?:\\s+easy)?|กรุงไทย|krungthai|krung\\s+thai|ktb|กรุงเทพ|bangkok\\s+bank|bbl|กรุงศรี(?:อยุธยา)?|krungsri|bay|ทหารไทยธนชาต|ทีทีบี|t[ ]*t[ ]*b|ออมสิน|gsb|my[ ]*mo|government\\s+savings\\s+bank|ธ[. ]*ก[. ]*[สศ]\\.?|baac|ยูโอบี|uob|ซีไอเอ็มบี|cimb(?:\\s+thai)?|เกียรตินาคิน(?:ภัทร)?|kiatnakin(?:\\s+phatra)?|kkp|พร้อมเพย์|prompt\\s*pay|e-?wallet|กระเป๋าเงินอิเล็กทรอนิกส์)\\s*$");
+
+  private static final Pattern RECIPIENT_LABEL =
+      Pattern.compile(
+          "(?i)^\\s*(?:ผู้รับ(?:เงิน)?|โอนไปยัง|โอนไป|ไปยัง|ถึง|ปลายทาง|บัญชีปลายทาง|เข้าบัญชี|ชำระให้|จ่ายบิล|ร้านค้า|ผู้ให้บริการ|recipient\\b|payee\\b|receiver\\b|merchant\\b|biller\\b|pay\\s+to\\b|to\\b)[ \\t:：-]*(.*)$");
+
+  private static final Pattern MERCHANT_ID_LINE =
+      Pattern.compile(
+          "(?i)(?:biller\\s*id|merchant\\s*id|รหัสร้านค้า|รหัสผู้ให้บริการ|รหัสร้าน|พร้อมเพย์|prompt\\s*pay|เลขประจำตัวผู้เสียภาษี|tax\\s*id|ref(?:erence)?\\s*1|อ้างอิง\\s*1|รหัสลูกค้า)");
+
+  private static final Pattern MASKED_ACCOUNT =
+      Pattern.compile(
+          "(?i)(?:[x*•●○·][\\s-]*){2,}[\\s0-9x*•●○·-]*\\d[\\s0-9x*•●○·-]*|\\b0\\d[\\d-]*[x*•●○·][x*•●○·\\d-]{4,}");
+
+  private static String cleanLine(String s) {
+    return s == null
+        ? ""
+        : s.replaceAll("[\\u200B-\\u200D\\uFEFF]", "")
+            .replace('\u00a0', ' ')
+            .replaceAll("^[\\s•·●○\\-:|]+|[\\s•·●○\\-:|]+$", "")
+            .trim();
+  }
+
+  private static boolean usableName(String s) {
+    if (s.length() < 2 || s.length() > 100) return false;
+    if (!s.matches(".*\\p{L}.*")) return false;
+    if (BANK_ONLY.matcher(s).matches()
+        || NOISE_LINE.matcher(s).matches()
+        || STOP_LINE.matcher(s).find()
+        || MASKED_ACCOUNT.matcher(s).find()
+        || MERCHANT_ID_LINE.matcher(s).find()) return false;
+    if (!date(s).isEmpty() || !amount(s).isEmpty()) return false;
+    return true;
+  }
+
+  private static String findNameAbove(String[] lines, int idx, int minIdx) {
+    for (int j = idx - 1; j >= Math.max(minIdx, idx - 2); j--) {
+      String c = cleanLine(lines[j]);
+      if (usableName(c)) return c;
+    }
+    return "";
+  }
+
   static String destination(String text) {
-    // For two account blocks, take the recipient, never just the sender.
+    // Handle P2P (two masked accounts), merchant QR / Biller ID / PromptPay, and labeled slips.
     String[] lines = text.split("\\n");
-    Pattern masked = Pattern.compile("(?i)[x*•]{2,}[-\\s0-9x*•]*\\d[-\\s0-9x*•]*");
-    int count = 0;
-    String candidate = "";
+    int count = 0, firstIdx = -1, lastIdx = -1;
+    String lastDigits = "", lastInlineName = "";
     for (int i = 0; i < lines.length; i++) {
-      Matcher account = masked.matcher(lines[i]);
+      Matcher account = MASKED_ACCOUNT.matcher(lines[i]);
       if (!account.find()) continue;
       count++;
-      String digits = account.group().replaceAll("\\D", "");
-      String name = lines[i].substring(0, account.start()).trim();
-      if (name.isEmpty() && i > 0) name = lines[i - 1].trim();
-      String bank = i + 1 < lines.length ? bank(lines[i + 1]) : "";
-      candidate =
-          digits.length() >= 3 && name.matches(".*\\p{L}.*")
-              ? name + " • " + (bank.isEmpty() ? "" : bank + " ") + digits
-              : "";
+      if (firstIdx < 0) firstIdx = i;
+      lastIdx = i;
+      lastDigits = account.group().replaceAll("\\D", "");
+      lastInlineName = cleanLine(lines[i].substring(0, account.start()));
     }
-    if (count == 2 && !candidate.isEmpty()) return candidate;
-    Matcher label =
-        Pattern.compile(
-                "(?im)^\\s*(?:ผู้รับ(?:เงิน)?|โอนไปยัง|ไปยัง|recipient\\b|to\\b)[ \\t:：]*\\n"
-                    + "?[ \\t]*([^\\n"
-                    + "]{2,100})")
-            .matcher(text);
-    if (label.find() && label.group(1).matches(".*\\p{L}.*")) return label.group(1).trim();
+    if (count >= 2 && lastDigits.length() >= 3) {
+      String name = usableName(lastInlineName) ? lastInlineName : findNameAbove(lines, lastIdx, firstIdx + 1);
+      String bank = lastIdx + 1 < lines.length ? bank(lines[lastIdx + 1]) : "";
+      if (bank.isEmpty() && lastIdx - 1 > firstIdx && BANK_ONLY.matcher(cleanLine(lines[lastIdx - 1])).matches())
+        bank = bank(lines[lastIdx - 1]);
+      if (!name.isEmpty())
+        return name + " • " + (bank.isEmpty() ? "" : bank + " ") + lastDigits;
+    }
+
+    int startAfterSender = firstIdx >= 0 ? firstIdx + 1 : 0;
+    if (firstIdx >= 0 && startAfterSender < lines.length && BANK_ONLY.matcher(cleanLine(lines[startAfterSender])).matches())
+      startAfterSender++;
+
+    // Explicit recipient label (prefer section after sender when sender account was found).
+    for (int pass = 0; pass < (firstIdx >= 0 ? 2 : 1); pass++) {
+      int from = pass == 0 ? startAfterSender : 0;
+      for (int i = from; i < lines.length; i++) {
+        String raw = lines[i].trim();
+        if (MERCHANT_ID_LINE.matcher(raw).find()) continue;
+        Matcher m = RECIPIENT_LABEL.matcher(raw);
+        if (!m.matches()) continue;
+        String inline = cleanLine(m.group(1));
+        if (usableName(inline)) return inline;
+        for (int j = i + 1; j <= Math.min(lines.length - 1, i + 3); j++) {
+          String next = cleanLine(lines[j]);
+          if (STOP_LINE.matcher(next).find()) break;
+          if (usableName(next)) return next;
+        }
+      }
+    }
+
+    // Merchant QR / Biller ID / PromptPay after sender account.
+    if (firstIdx >= 0) {
+      for (int i = startAfterSender; i < lines.length; i++) {
+        String c = cleanLine(lines[i]);
+        if (STOP_LINE.matcher(c).find()) break;
+        if (MERCHANT_ID_LINE.matcher(c).find()) {
+          String name = findNameAbove(lines, i, startAfterSender);
+          if (!name.isEmpty()) return name;
+        }
+      }
+      // Structural fallback when banks use a downward arrow without a text label.
+      for (int i = startAfterSender; i < lines.length; i++) {
+        String c = cleanLine(lines[i]);
+        if (STOP_LINE.matcher(c).find()) break;
+        if (usableName(c)) return c;
+      }
+    }
     return "";
   }
 
