@@ -49,16 +49,17 @@ jobs:
           java -cp /tmp/hgtest th.co.harngun.RulesTest
 
       - name: Decrypt signing keystore
-        if: ${{ secrets.SIGNING_RECOVERY_PASSWORD != '' }}
         env:
           SIGNING_RECOVERY_PASSWORD: ${{ secrets.SIGNING_RECOVERY_PASSWORD }}
         run: |
-          umask 077
-          mkdir -p "$HOME/.jotgun-android"
-          printf '%s' "$SIGNING_RECOVERY_PASSWORD" | gpg --batch --yes \
-            --passphrase-fd 0 --pinentry-mode loopback \
-            --output "$HOME/.jotgun-android/debug.keystore" \
-            --decrypt signing/debug.keystore.gpg
+          if [ -n "$SIGNING_RECOVERY_PASSWORD" ]; then
+            umask 077
+            mkdir -p "$HOME/.jotgun-android"
+            printf '%s' "$SIGNING_RECOVERY_PASSWORD" | gpg --batch --yes \
+              --passphrase-fd 0 --pinentry-mode loopback \
+              --output "$HOME/.jotgun-android/debug.keystore" \
+              --decrypt signing/debug.keystore.gpg
+          fi
 
       - name: Build debug APK and run lint
         run: |
@@ -70,12 +71,13 @@ jobs:
           fi
 
       - name: Verify APK signing certificate
-        if: ${{ secrets.SIGNING_RECOVERY_PASSWORD != '' }}
         run: |
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
-          CERT=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep 'SHA-256 digest:' | head -n1)
-          echo "$CERT"
-          echo "$CERT" | grep -q "0ff346bddbe024b93c49197c4396f619965e7c24f922fc35e8c5b7723261ca25"
+          if [ -f "$HOME/.jotgun-android/debug.keystore" ]; then
+            APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n1)
+            CERT=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep 'SHA-256 digest:' | head -n1)
+            echo "$CERT"
+            echo "$CERT" | grep -q "0ff346bddbe024b93c49197c4396f619965e7c24f922fc35e8c5b7723261ca25"
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
