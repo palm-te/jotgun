@@ -24,8 +24,10 @@ public class Main extends Activity {
   static String scanStatus = "", status = "";
   SharedPreferences p;
   LinearLayout body;
-  TextView heading, subStatus, memberPill;
-  Button[] navButtons = new Button[4];
+  TextView heading, subStatus, memberPill, slipBadge;
+  View[] navPills = new View[4];
+  ImageView[] navIcons = new ImageView[4];
+  TextView[] navLabels = new TextView[4];
   int entryFilter = 0, lastInboxCount = 0;
 
   static final int[] RING_COLORS = {0xff00897b, 0xff7e57c2, 0xffef6c00, 0xff1e88e5, 0xffd81b60};
@@ -327,19 +329,22 @@ public class Main extends Activity {
   void updateNavLabels() {
     String[] tabs = {
       t("ภาพรวม", "Overview"),
-      lastInboxCount > 0
-          ? t("สลิป", "Slips") + " (" + lastInboxCount + ")"
-          : t("สลิป", "Slips"),
+      t("สลิป", "Slips"),
       t("รายการ", "Entries"),
       t("ตั้งค่า", "Settings")
     };
-    for (int i = 0; i < navButtons.length; i++) {
-      if (navButtons[i] == null) continue;
-      navButtons[i].setText(tabs[i]);
+    for (int i = 0; i < 4; i++) {
+      if (navLabels[i] == null) continue;
+      navLabels[i].setText(tabs[i]);
       boolean active = i == tab;
-      style(navButtons[i], active ? 0xffcdeee4 : 0x00000000, 22, 0);
-      navButtons[i].setTextColor(active ? 0xff005144 : 0xff46534e);
-      navButtons[i].setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+      style(navPills[i], active ? 0xffcdeee4 : 0x00000000, 16, 0);
+      navIcons[i].setColorFilter(active ? 0xff005144 : 0xff46534e);
+      navLabels[i].setTextColor(active ? 0xff005144 : 0xff46534e);
+      navLabels[i].setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+    }
+    if (slipBadge != null) {
+      slipBadge.setVisibility(lastInboxCount > 0 ? View.VISIBLE : View.GONE);
+      slipBadge.setText(lastInboxCount > 99 ? "99+" : String.valueOf(lastInboxCount));
     }
   }
 
@@ -621,23 +626,58 @@ public class Main extends Activity {
     root.addView(navDivider, -1, Math.max(1, dp(1)));
     LinearLayout nav = row();
     nav.setBackgroundColor(0xffedf4f1);
-    nav.setPadding(dp(8), dp(6), dp(8), dp(8));
+    nav.setPadding(dp(8), dp(8), dp(8), dp(10));
     root.addView(nav, -1, -2);
+    int[] iconRes = {
+      R.drawable.ic_nav_overview,
+      R.drawable.ic_nav_slips,
+      R.drawable.ic_nav_entries,
+      R.drawable.ic_nav_settings
+    };
     for (int i = 0; i < 4; i++) {
       int x = i;
-      navButtons[i] =
-          pillButton(
-              nav,
-              "",
-              0x00000000,
-              0xff46534e,
-              () -> {
-                tab = x;
-                render();
-                scroll.scrollTo(0, 0);
-              });
-      navButtons[i].setPadding(dp(4), dp(8), dp(4), dp(8));
-      navButtons[i].setTextSize(13);
+      LinearLayout item = new LinearLayout(this);
+      item.setOrientation(LinearLayout.VERTICAL);
+      item.setGravity(Gravity.CENTER_HORIZONTAL);
+      item.setPadding(dp(2), dp(2), dp(2), dp(2));
+      FrameLayout iconWrap = new FrameLayout(this);
+      FrameLayout pill = new FrameLayout(this);
+      navPills[i] = pill;
+      ImageView ic = new ImageView(this);
+      ic.setImageResource(iconRes[i]);
+      ic.setScaleType(ImageView.ScaleType.FIT_CENTER);
+      navIcons[i] = ic;
+      pill.addView(ic, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+      iconWrap.addView(pill, new FrameLayout.LayoutParams(dp(64), dp(32), Gravity.CENTER));
+      if (i == 1) {
+        slipBadge = new TextView(this);
+        slipBadge.setTextSize(10);
+        slipBadge.setTextColor(0xffffffff);
+        slipBadge.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        slipBadge.setGravity(Gravity.CENTER);
+        slipBadge.setPadding(dp(4), 0, dp(4), 0);
+        slipBadge.setMinWidth(dp(18));
+        style(slipBadge, 0xff6246b0, 9, 0);
+        slipBadge.setVisibility(View.GONE);
+        FrameLayout.LayoutParams bLp =
+            new FrameLayout.LayoutParams(-2, dp(18), Gravity.TOP | Gravity.END);
+        bLp.setMargins(0, 0, dp(8), 0);
+        iconWrap.addView(slipBadge, bLp);
+      }
+      item.addView(iconWrap, new LinearLayout.LayoutParams(dp(72), dp(34)));
+      TextView lbl = new TextView(this);
+      lbl.setTextSize(12);
+      lbl.setGravity(Gravity.CENTER);
+      lbl.setPadding(0, dp(3), 0, 0);
+      navLabels[i] = lbl;
+      item.addView(lbl, -2, -2);
+      item.setOnClickListener(
+          v -> {
+            tab = x;
+            render();
+            scroll.scrollTo(0, 0);
+          });
+      nav.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
     }
     updateNavLabels();
     setContentView(root);
