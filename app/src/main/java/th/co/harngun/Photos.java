@@ -277,13 +277,18 @@ class Photos {
         images.put(key, false);
       }
     }
-    if (images.isEmpty())
+    boolean useAi = Gemini.isEnabled(c);
+    List<String> cats = useAi ? currentCategories(p) : Collections.emptyList();
+    if (images.isEmpty()) {
+      int upgraded = (picked == null && useAi) ? upgradePendingWithAi(c, p, cats) : 0;
+      if (upgraded > 0)
+        return I18n.t(
+            "✨ AI อ่านสลิปค้างแล้ว " + upgraded + " ใบ",
+            "✨ AI parsed " + upgraded + " pending " + (upgraded == 1 ? "slip" : "slips"));
       return I18n.t("ไม่มีรูปใหม่ที่เข้าถึงได้", "No new accessible images");
-    TessBaseAPI api = new TessBaseAPI();
+    }
+    TessBaseAPI api = null;
     try {
-      if (!api.init(c.getFilesDir().getPath(), "tha+eng", TessBaseAPI.OEM_LSTM_ONLY))
-        throw new IOException();
-      api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
       int errors = 0, found = 0;
       for (Uri key : images.keySet())
         try {
@@ -297,32 +302,65 @@ class Photos {
           if (!p.contains(id) || (picked != null && !p.getString(id, "").isEmpty())) {
             Bitmap b = decode(c, u, 2000);
             try {
-              api.setImage(b);
-              String text = Objects.toString(api.getUTF8Text(), "");
-              String spatial = spatialText(api);
-              String amt = Rules.amount(text), bank = Rules.bank(text);
-              if (bank.isEmpty() && !spatial.isEmpty()) bank = Rules.bank(spatial);
-              if (Rules.candidate(images.get(key), amt, bank, text)) {
-                String day = Rules.date(text);
-                if (day.isEmpty()) day = retryDate(api, b, bank);
-                String dest = Rules.destination(spatial);
-                if (dest.isEmpty()) dest = Rules.destination(text);
-                if (dest.isEmpty()) dest = retryDestination(api, b);
-                String desc = "", cat = "";
-                boolean aiUsed = false;
-                if (Gemini.isEnabled(c)) {
-                  try {
-                    JSONObject ai = Gemini.parseSlip(c, b, currentCategories(p));
-                    if (!ai.optString("amount").isEmpty()) amt = ai.optString("amount");
-                    if (!ai.optString("date").isEmpty()) day = ai.optString("date");
-                    if (!ai.optString("bank").isEmpty()) bank = ai.optString("bank");
-                    if (!ai.optString("destination").isEmpty()) dest = ai.optString("destination");
-                    if (!ai.optString("description").isEmpty()) desc = ai.optString("description");
-                    if (!ai.optString("category").isEmpty()) cat = ai.optString("category");
-                    aiUsed = true;
-                  } catch (Exception ignored) {
+              boolean trusted = Boolean.TRUE.equals(images.get(key));
+              String amt = "", bank = "", day = "", dest = "", desc = "", cat = "";
+              boolean aiUsed = false, accepted = false;
+              // AI-first for bank-album and manually picked slips when Gemini API key is configured.
+              if (useAi && trusted) {
+                try {
+                  JSONObject ai = Gemini.parseSlip(c, b, cats);
+                  amt = ai.optString("amount");
+                  day = ai.optString("date");
+                  bank = ai.optString("bank");
+                  dest = ai.optString("destination");
+                  desc = ai.optString("description");
+                  cat = ai.optString("category");
+                  aiUsed = true;
+                  accepted = true;
+                } catch (Exception ignored) {
+                }
+              }
+              // Offline Tesseract OCR (used when AI is off, for general-album filtering, or as fallback).
+              if (!aiUsed) {
+                if (api == null) {
+                  api = new TessBaseAPI();
+                  if (!api.init(c.getFilesDir().getPath(), "tha+eng", TessBaseAPI.OEM_LSTM_ONLY))
+                    throw new IOException();
+                  api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
+                }
+                api.setImage(b);
+                String text = Objects.toString(api.getUTF8Text(), "");
+                String spatial = spatialText(api);
+                amt = Rules.amount(text);
+                bank = Rules.bank(text);
+                if (bank.isEmpty() && !spatial.isEmpty()) bank = Rules.bank(spatial);
+                accepted = Rules.candidate(trusted, amt, bank, text);
+                if (accepted) {
+                  if (useAi) {
+                    try {
+                      JSONObject ai = Gemini.parseSlip(c, b, cats);
+                      if (!ai.optString("amount").isEmpty()) amt = ai.optString("amount");
+                      if (!ai.optString("date").isEmpty()) day = ai.optString("date");
+                      if (!ai.optString("bank").isEmpty()) bank = ai.optString("bank");
+                      if (!ai.optString("destination").isEmpty()) dest = ai.optString("destination");
+                      if (!ai.optString("description").isEmpty()) desc = ai.optString("description");
+                      if (!ai.optString("category").isEmpty()) cat = ai.optString("category");
+                      aiUsed = true;
+                    } catch (Exception ignored) {
+                    }
+                  }
+                  if (day.isEmpty()) {
+                    day = Rules.date(text);
+                    if (day.isEmpty()) day = retryDate(api, b, bank);
+                  }
+                  if (dest.isEmpty()) {
+                    dest = Rules.destination(spatial);
+                    if (dest.isEmpty()) dest = Rules.destination(text);
+                    if (dest.isEmpty()) dest = retryDestination(api, b);
                   }
                 }
+              }
+              if (accepted) {
                 File f = new File(c.getFilesDir(), id + ".jpg");
                 try (OutputStream out = new FileOutputStream(f)) {
                   if (!b.compress(Bitmap.CompressFormat.JPEG, 92, out)) throw new IOException();
@@ -351,7 +389,7 @@ class Photos {
                 found++;
               }
             } finally {
-              api.clear();
+              if (api != null) api.clear();
               b.recycle();
             }
           }
@@ -360,19 +398,70 @@ class Photos {
         } catch (Exception e) {
           errors++;
         }
+      int upgraded = (picked == null && useAi) ? upgradePendingWithAi(c, p, cats) : 0;
       if (errors > 0) throw new IOException();
       return I18n.t(
-              "ตรวจแล้ว " + images.size() + " รูป" + (found > 0 ? " • พบสลิป " + found + " ใบ" : ""),
+              "ตรวจแล้ว "
+                  + images.size()
+                  + " รูป"
+                  + (found > 0 ? " • พบสลิป " + found + " ใบ" : "")
+                  + (upgraded > 0 ? " • AI อัปเดต " + upgraded + " ใบ" : ""),
               "Scanned "
                   + images.size()
                   + (images.size() == 1 ? " image" : " images")
-                  + (found > 0 ? " • Found " + found + (found == 1 ? " slip" : " slips") : ""))
+                  + (found > 0 ? " • Found " + found + (found == 1 ? " slip" : " slips") : "")
+                  + (upgraded > 0 ? " • AI updated " + upgraded : ""))
           + (images.size() == 30
               ? I18n.t(" • กดตรวจต่อเพื่ออ่านชุดถัดไป", " • Tap Scan more for the next batch")
               : "");
     } finally {
-      api.recycle();
+      if (api != null) api.recycle();
     }
+  }
+
+  static int upgradePendingWithAi(Context c, SharedPreferences p, List<String> cats) {
+    List<JSONObject> pending = new ArrayList<>();
+    for (String k : p.getAll().keySet()) {
+      if (!k.startsWith("photo-")) continue;
+      String raw = p.getString(k, "");
+      if (raw.isEmpty()) continue;
+      try {
+        JSONObject j = new JSONObject(raw);
+        if (!j.optBoolean("ai", false)) pending.add(j);
+      } catch (Exception ignored) {
+      }
+    }
+    if (pending.isEmpty()) return 0;
+    pending.sort((a, b) -> b.optString("date").compareTo(a.optString("date")));
+    int upgraded = 0;
+    for (int i = 0; i < Math.min(10, pending.size()); i++) {
+      JSONObject j = pending.get(i);
+      String id = j.optString("photo");
+      File f = new File(c.getFilesDir(), id + ".jpg");
+      if (!f.exists()) continue;
+      try {
+        Bitmap b = decode(c, Uri.fromFile(f), 1600);
+        try {
+          JSONObject ai = Gemini.parseSlip(c, b, cats);
+          if (!ai.optString("amount").isEmpty()) j.put("amount", ai.optString("amount"));
+          if (!ai.optString("date").isEmpty()) j.put("date", ai.optString("date"));
+          if (!ai.optString("bank").isEmpty()) j.put("bank", ai.optString("bank"));
+          if (!ai.optString("destination").isEmpty())
+            j.put("destination", ai.optString("destination"));
+          if (!ai.optString("description").isEmpty())
+            j.put("description", ai.optString("description"));
+          if (!ai.optString("category").isEmpty()) j.put("category", ai.optString("category"));
+          j.put("ai", true);
+          p.edit().putString(id, j.toString()).commit();
+          upgraded++;
+        } finally {
+          b.recycle();
+        }
+      } catch (Exception e) {
+        break;
+      }
+    }
+    return upgraded;
   }
 
   static List<String> currentCategories(SharedPreferences p) {

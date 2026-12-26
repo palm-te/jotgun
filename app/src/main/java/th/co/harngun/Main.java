@@ -1795,6 +1795,7 @@ public class Main extends Activity {
                         ? t("บันทึก Gemini API Key และเปิดโหมด AI แล้ว ✨", "Saved Gemini API Key & enabled AI ✨")
                         : t("ลบ Gemini API Key แล้ว (ใช้ออฟไลน์)", "Removed Gemini API Key (offline mode)"));
                 render();
+                if (Gemini.isEnabled(this)) scan(null);
               } catch (Exception ex) {
                 toast(t("บันทึกคีย์ไม่สำเร็จ", "Failed to save key"));
               }
