@@ -91,23 +91,96 @@ class Photos {
     }
   }
 
-  // Re-scan the middle account/recipient band when full-page OCR misses the destination.
+  // Reconstruct reading order by grouping OCR lines that share the same visual row (fixes 2-column slips).
+  static String spatialText(TessBaseAPI api) {
+    ResultIterator it = api.getResultIterator();
+    if (it == null) return "";
+    int level = TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE;
+    List<Object[]> items = new ArrayList<>();
+    try {
+      it.begin();
+      do {
+        String line = it.getUTF8Text(level);
+        Rect box = it.getBoundingRect(level);
+        if (line != null && box != null) {
+          String trimmed = line.replace('\n', ' ').trim();
+          if (!trimmed.isEmpty()) items.add(new Object[] {box, trimmed});
+        }
+      } while (it.next(level));
+    } finally {
+      it.delete();
+    }
+    if (items.isEmpty()) return "";
+    items.sort(
+        (a, b) -> {
+          Rect ra = (Rect) a[0], rb = (Rect) b[0];
+          int cyA = (ra.top + ra.bottom) / 2, cyB = (rb.top + rb.bottom) / 2;
+          return Integer.compare(cyA, cyB);
+        });
+    List<List<Object[]>> rows = new ArrayList<>();
+    for (Object[] item : items) {
+      Rect r = (Rect) item[0];
+      int cy = (r.top + r.bottom) / 2;
+      boolean placed = false;
+      for (List<Object[]> row : rows) {
+        Rect ref = (Rect) row.get(0)[0];
+        int refCy = (ref.top + ref.bottom) / 2;
+        int tol = Math.max(12, Math.round(Math.min(r.height(), ref.height()) * 0.65f));
+        if (Math.abs(cy - refCy) <= tol) {
+          row.add(item);
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) {
+        List<Object[]> row = new ArrayList<>();
+        row.add(item);
+        rows.add(row);
+      }
+    }
+    StringBuilder sb = new StringBuilder();
+    for (List<Object[]> row : rows) {
+      row.sort((a, b) -> Integer.compare(((Rect) a[0]).left, ((Rect) b[0]).left));
+      for (int i = 0; i < row.size(); i++) {
+        if (i > 0) sb.append(' ');
+        sb.append((String) row.get(i)[1]);
+      }
+      sb.append('\n');
+    }
+    return sb.toString();
+  }
+
+  // Re-scan the middle account/recipient band with contrast preprocessing + spatial row grouping.
   static String retryDestination(TessBaseAPI api, Bitmap original) {
     int w = original.getWidth(), h = original.getHeight();
     if (w < 240 || h < 320) return "";
-    int topY = (int) (h * .18f), botY = (int) (h * .70f);
+    int topY = (int) (h * .16f), botY = (int) (h * .74f);
     int cropH = Math.max(1, botY - topY);
     int width = Math.min(1600, w * 2);
     int height = Math.min(1800, Math.max(1, Math.round((float) width * cropH / w)));
     Bitmap mid = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
     Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    // Grayscale + boosted contrast to suppress bank slip watermarks and sharpen light text.
+    float c = 1.45f, t = -55f;
+    paint.setColorFilter(
+        new ColorMatrixColorFilter(
+            new float[] {
+              0.299f * c, 0.587f * c, 0.114f * c, 0, t,
+              0.299f * c, 0.587f * c, 0.114f * c, 0, t,
+              0.299f * c, 0.587f * c, 0.114f * c, 0, t,
+              0, 0, 0, 1, 0
+            }));
     try {
       new Canvas(mid)
           .drawBitmap(original, new Rect(0, topY, w, botY), new Rect(0, 0, width, height), paint);
       api.clear();
       api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
       api.setImage(mid);
-      return Rules.destination(Objects.toString(api.getUTF8Text(), ""));
+      String raw = Objects.toString(api.getUTF8Text(), "");
+      String spatial = spatialText(api);
+      String dest = Rules.destination(spatial);
+      if (dest.isEmpty()) dest = Rules.destination(raw);
+      return dest;
     } finally {
       api.clear();
       api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
@@ -226,12 +299,30 @@ class Photos {
             try {
               api.setImage(b);
               String text = Objects.toString(api.getUTF8Text(), "");
+              String spatial = spatialText(api);
               String amt = Rules.amount(text), bank = Rules.bank(text);
+              if (bank.isEmpty() && !spatial.isEmpty()) bank = Rules.bank(spatial);
               if (Rules.candidate(images.get(key), amt, bank, text)) {
                 String day = Rules.date(text);
                 if (day.isEmpty()) day = retryDate(api, b, bank);
-                String dest = Rules.destination(text);
+                String dest = Rules.destination(spatial);
+                if (dest.isEmpty()) dest = Rules.destination(text);
                 if (dest.isEmpty()) dest = retryDestination(api, b);
+                String desc = "", cat = "";
+                boolean aiUsed = false;
+                if (Gemini.isEnabled(c)) {
+                  try {
+                    JSONObject ai = Gemini.parseSlip(c, b, currentCategories(p));
+                    if (!ai.optString("amount").isEmpty()) amt = ai.optString("amount");
+                    if (!ai.optString("date").isEmpty()) day = ai.optString("date");
+                    if (!ai.optString("bank").isEmpty()) bank = ai.optString("bank");
+                    if (!ai.optString("destination").isEmpty()) dest = ai.optString("destination");
+                    if (!ai.optString("description").isEmpty()) desc = ai.optString("description");
+                    if (!ai.optString("category").isEmpty()) cat = ai.optString("category");
+                    aiUsed = true;
+                  } catch (Exception ignored) {
+                  }
+                }
                 File f = new File(c.getFilesDir(), id + ".jpg");
                 try (OutputStream out = new FileOutputStream(f)) {
                   if (!b.compress(Bitmap.CompressFormat.JPEG, 92, out)) throw new IOException();
@@ -243,6 +334,9 @@ class Photos {
                         .put("date", day)
                         .put("destination", dest)
                         .put("amount", amt);
+                if (!desc.isEmpty()) j.put("description", desc);
+                if (!cat.isEmpty()) j.put("category", cat);
+                if (aiUsed) j.put("ai", true);
                 p.edit().putString(id, j.toString()).commit();
                 found++;
               }
@@ -269,5 +363,19 @@ class Photos {
     } finally {
       api.recycle();
     }
+  }
+
+  static List<String> currentCategories(SharedPreferences p) {
+    try {
+      JSONArray shared = new JSONArray(p.getString("groupCategories", "[]"));
+      List<String> values = new ArrayList<>();
+      for (int i = 0; i < shared.length(); i++) values.add(shared.getString(i));
+      if (!values.isEmpty()) return values;
+    } catch (JSONException ignored) {
+    }
+    return new ArrayList<>(
+        Arrays.asList(
+            p.getString("categories", "อาหาร\nเดินทาง\nของใช้\nที่พัก\nสุขภาพ\nช้อปปิ้ง\nอื่น ๆ")
+                .split("\n")));
   }
 }
