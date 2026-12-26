@@ -1,6 +1,6 @@
 # AGENTS.md — จดกัน (JotGun)
 
-Project context and guardrails for AI agents working on `palm-te/expense` (from Desktop, Android Remote Control, or Cloud Remote Agents).
+Project context and guardrails for AI agents working on `palm-te/jotgun` (from Desktop, Android Remote Control, or Cloud Remote Agents).
 
 ## Overview
 
