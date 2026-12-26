@@ -90,9 +90,51 @@ public class Rules {
     return "";
   }
 
+  private static final Pattern BANK_ALBUM =
+      Pattern.compile(
+          "(?i)^(?:"
+              + "scb(?:[ _.-]*(?:easy|slips?|bank|payment|transfer))*"
+              + "|k[ _.-]*plus(?:[ _.-]*(?:slips?|bank|kbank))*"
+              + "|kbank(?:[ _.-]*(?:slips?|plus))*"
+              + "|kasikorn(?:bank)?(?:[ _.-]*slips?)*"
+              + "|make(?:[ _.-]*by[ _.-]*kbank)?(?:[ _.-]*slips?)*"
+              + "|ttb(?:[ _.-]*(?:touch|slips?|bank))*"
+              + "|tmb(?:[ _.-]*(?:touch|slips?|bank))*"
+              + "|krungthai(?:[ _.-]*(?:next|slips?|bank))*"
+              + "|ktb(?:[ _.-]*(?:next|netbank|slips?))*"
+              + "|paotang|เป๋าตัง"
+              + "|bangkok[ _.-]*bank(?:[ _.-]*slips?)*"
+              + "|bualuang(?:[ _.-]*m)?(?:[ _.-]*slips?)*"
+              + "|bbl(?:[ _.-]*(?:slips?|bank))*"
+              + "|kma(?:[ _.-]*(?:krungsri|slips?|bank))*"
+              + "|krungsri(?:[ _.-]*(?:kma|slips?|bank))*"
+              + "|kept(?:[ _.-]*by[ _.-]*krungsri)?(?:[ _.-]*slips?)*"
+              + "|mymo(?:[ _.-]*(?:by[ _.-]*gsb|gsb|slips?))*"
+              + "|gsb(?:[ _.-]*(?:mymo|slips?|bank))*"
+              + "|baac(?:[ _.-]*(?:mobile|slips?|bank))*|a[ _.-]*mobile"
+              + "|uob(?:[ _.-]*(?:tmrw|mighty|slips?|bank))*|tmrw"
+              + "|cimb(?:[ _.-]*(?:thai|slips?|bank))*"
+              + "|kkp(?:[ _.-]*(?:mobile|slips?|bank))*|kiatnakin(?:[ _.-]*phatra)?"
+              + "|dime!?(?:[ _.-]*slips?)*"
+              + "|ghb(?:[ _.-]*(?:all(?:[ _.-]*gen)?|bank|slips?))*|ghbank"
+              + "|lhb(?:[ _.-]*(?:you|bank|slips?))*|lh[ _.-]*bank"
+              + "|tisco(?:[ _.-]*(?:my[ _.-]*wealth|slips?|bank))*"
+              + "|true[ _.-]*money(?:[ _.-]*(?:wallet|slips?))*|true[ _.-]*wallet"
+              + "|(?:e[ _.-]*)?slips?|สลิป(?:โอนเงิน)?"
+              + ")$");
+
   static boolean scbAlbum(String album) {
-    return album != null
-        && album.trim().matches("(?i)scb(?:[ _.-]*(?:easy|slips?|bank|payment|transfer))*");
+    return bankAlbum(album, null);
+  }
+
+  static boolean bankAlbum(String album, String relativePath) {
+    if (album != null && BANK_ALBUM.matcher(album.trim()).matches()) return true;
+    if (relativePath != null && !relativePath.isEmpty()) {
+      for (String seg : relativePath.split("[/\\\\]+")) {
+        if (BANK_ALBUM.matcher(seg.trim()).matches()) return true;
+      }
+    }
+    return false;
   }
 
   static boolean candidate(boolean trustedFolder, String amt, String bank, String text) {
@@ -100,7 +142,7 @@ public class Rules {
         || (!amt.isEmpty()
             && (!bank.isEmpty()
                 || text.matches(
-                    "(?is).*(โอน|ธนาคาร|รายการ|พร้อมเพย์|ชำระ|transfer|successful|bank|transaction|amount).*")));
+                    "(?is).*(โอน|ธนาคาร|รายการ|พร้อมเพย์|ชำระ|สลิป|บาท|บิล|ผู้รับ|ผู้โอน|เลขที่อ้างอิง|รหัสอ้างอิง|transfer|successful|bank|transaction|amount|promptpay|receipt|payment|paid|biller|thb|baht).*")));
   }
 
   static String date(String raw) {

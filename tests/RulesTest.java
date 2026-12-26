@@ -136,6 +136,41 @@ public class RulesTest {
         "Lotus Fresh",
         Rules.destination("นาย ผู้โอน\nXXX-X-XX987-6\nttb\nLotus Fresh\nจำนวนเงิน 350.00 บาท"));
     eq(Rules.destinationKey("Cafe One"), Rules.destinationKey("CAFE  ONE"));
+    for (String album :
+        new String[] {
+          "K PLUS",
+          "KPlus",
+          "MAKE by KBank",
+          "MAKE",
+          "SCB Easy",
+          "ttb touch",
+          "Krungthai NEXT",
+          "Bangkok Bank",
+          "BualuangM",
+          "KMA",
+          "Krungsri",
+          "Kept",
+          "MyMo",
+          "GSB",
+          "BAAC Mobile",
+          "UOB TMRW",
+          "CIMB Thai",
+          "KKP MOBILE",
+          "Dime!",
+          "GHB ALL GEN",
+          "LHB You",
+          "TISCO My Wealth",
+          "TrueMoney",
+          "Slips",
+          "สลิปโอนเงิน"
+        }) eq(true, Rules.bankAlbum(album, null));
+    eq(true, Rules.bankAlbum("2026", "Pictures/K PLUS/2026/"));
+    eq(true, Rules.bankAlbum("Receipts", "DCIM/ttb touch/"));
+    for (String nonBank :
+        new String[] {"Camera", "Screenshots", "Download", "LINE", "Pictures", "Makeup", "NotSCB"})
+      eq(false, Rules.bankAlbum(nonBank, "Pictures/" + nonBank + "/"));
+    eq(true, Rules.candidate(false, "85.00", "", "85.00 บาท"));
+    eq(true, Rules.candidate(false, "120.00", "", "PromptPay 120.00"));
     System.out.println(count + " passed");
   }
 }

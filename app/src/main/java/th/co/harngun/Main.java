@@ -21,6 +21,7 @@ public class Main extends Activity {
   static final ExecutorService photos = Executors.newSingleThreadExecutor(),
       network = Executors.newSingleThreadExecutor();
   static boolean scanning, syncing;
+  static Main active;
   static String scanStatus = "", status = "";
   SharedPreferences p;
   LinearLayout body;
@@ -697,6 +698,7 @@ public class Main extends Activity {
 
   public void onResume() {
     super.onResume();
+    active = this;
     render();
     sync();
     scan(null);
@@ -704,6 +706,7 @@ public class Main extends Activity {
   }
 
   public void onPause() {
+    if (active == this) active = null;
     timer.removeCallbacks(poll);
     super.onPause();
   }
@@ -748,11 +751,8 @@ public class Main extends Activity {
   void scan(Uri u) {
     if (u == null) {
       if (scanning || !p.contains("since")) return;
-      if (!canReadGallery(this) && !p.contains("slipFolder")) {
-        scanStatus =
-            t(
-                "ต้องอนุญาตอ่านรูปหรือเลือกโฟลเดอร์สลิปก่อน",
-                "Allow photo access or select a slip folder first");
+      if (!canReadGallery(this)) {
+        scanStatus = t("ต้องอนุญาตอ่านรูปก่อน", "Allow photo access first");
         render();
         return;
       }
@@ -765,17 +765,20 @@ public class Main extends Activity {
         () -> {
           try {
             scanStatus = Photos.scan(getApplicationContext(), prefs, u);
-          } catch (Exception | LinkageError e) {
+          } catch (Throwable e) {
             scanStatus =
                 t(
                     "อ่านรูปบางรายการไม่ได้ ลองเลือกรูปเอง",
                     "Could not read some images. Try picking an image manually.");
+          } finally {
+            timer.post(
+                () -> {
+                  scanning = false;
+                  Main cur = active;
+                  if (cur != null) cur.render();
+                  else render();
+                });
           }
-          runOnUiThread(
-              () -> {
-                scanning = false;
-                render();
-              });
         });
   }
 
@@ -788,41 +791,7 @@ public class Main extends Activity {
   protected void onActivityResult(int r, int code, Intent i) {
     super.onActivityResult(r, code, i);
     if (code != RESULT_OK || i == null || i.getData() == null) return;
-    if (r == 3) {
-      try {
-        Uri tree = i.getData();
-        getContentResolver()
-            .takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        String old = p.getString("slipFolder", "");
-        p.edit()
-            .putString("slipFolder", tree.toString())
-            .putLong(
-                "since",
-                p.getLong(
-                    "since",
-                    LocalDate.now()
-                        .minusDays(7)
-                        .atStartOfDay(ZoneId.systemDefault())
-                        .toEpochSecond()))
-            .apply();
-        if (!old.equals(tree.toString())) releaseFolder(old);
-        scan(null);
-      } catch (SecurityException e) {
-        toast(t("ให้สิทธิ์อ่านโฟลเดอร์นี้ไม่ได้", "Cannot grant read access to this folder"));
-      }
-    } else if (r == 1) scan(i.getData());
-  }
-
-  void releaseFolder(String old) {
-    if (old.isEmpty()
-        || old.equals(
-            getSharedPreferences(p.contains("sheet") ? "ledger" : "shared", 0)
-                .getString("slipFolder", ""))) return;
-    try {
-      getContentResolver()
-          .releasePersistableUriPermission(Uri.parse(old), Intent.FLAG_GRANT_READ_URI_PERMISSION);
-    } catch (SecurityException ignored) {
-    }
+    if (r == 1) scan(i.getData());
   }
 
   String baht(long n) {
@@ -1034,20 +1003,6 @@ public class Main extends Activity {
                     1));
         chipButton(
             actions,
-            p.contains("slipFolder")
-                ? t("เปลี่ยนโฟลเดอร์สลิป", "Change folder")
-                : t("เลือกโฟลเดอร์สลิป เช่น SCB", "Select slip folder"),
-            0xffe8f1ed,
-            0xff1f332d,
-            () ->
-                startActivityForResult(
-                    new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                        .addFlags(
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION
-                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),
-                    3));
-        chipButton(
-            actions,
             t("ตรวจอัตโนมัติ / เพิ่มสิทธิ์", "Auto-scan / Permission"),
             0xffe8f1ed,
             0xff1f332d,
@@ -1079,25 +1034,9 @@ public class Main extends Activity {
         muted(
             ctrl,
             t(
-                "เลือกเฉพาะโฟลเดอร์สลิป • รูปทุกใบในโฟลเดอร์โดยตรงที่อยู่ในช่วงตรวจจะเข้าคิวให้ยืนยัน",
-                "Choose a slip folder only • All direct images in range will be queued for review"),
+                "ตรวจอัลบั้มสลิปธนาคารไทยอัตโนมัติ (K PLUS, SCB, ttb, MAKE, BBL, KMA, Krungthai, MyMo, TrueMoney ฯลฯ) และรูปใหม่ในเครื่อง",
+                "Automatically scans Thai bank slip albums (K PLUS, SCB, ttb, MAKE, BBL, KMA, Krungthai, MyMo, TrueMoney, etc.) and new device photos"),
             12);
-        if (p.contains("slipFolder")) {
-          muted(
-              ctrl,
-              t("โฟลเดอร์ที่เลือก • ", "Selected folder • ")
-                  + Uri.parse(p.getString("slipFolder", "")).getLastPathSegment(),
-              12);
-          subtleButton(
-              ctrl,
-              t("ยกเลิกการเลือกโฟลเดอร์", "Clear selected folder"),
-              () -> {
-                String old = p.getString("slipFolder", "");
-                p.edit().remove("slipFolder").apply();
-                releaseFolder(old);
-                render();
-              });
-        }
         if (p.contains("since")) {
           muted(
               ctrl,
@@ -1112,11 +1051,11 @@ public class Main extends Activity {
                 ctrl,
                 canReadGallery(this)
                     ? t(
-                        "Android ให้ดูเฉพาะรูปที่เลือก • เพิ่มสิทธิ์หรือเลือกโฟลเดอร์สลิป",
-                        "Android only allows selected photos • Add permission or pick a slip folder")
+                        "Android ให้ดูเฉพาะรูปที่เลือก • กดเพิ่มสิทธิ์แล้วเลือก \"อนุญาตทั้งหมด\" เพื่ออ่านสลิปใหม่อัตโนมัติ",
+                        "Android only allows selected photos • Tap Auto-scan / Permission and choose \"Allow all\" to scan new slips automatically")
                     : t(
-                        "ไม่มีสิทธิ์คลังรูป • ตรวจได้เฉพาะโฟลเดอร์ที่เลือก",
-                        "No gallery permission • Scanning selected folder only"),
+                        "ยังไม่มีสิทธิ์อ่านคลังรูป • กดตรวจอัตโนมัติ / เพิ่มสิทธิ์",
+                        "No gallery permission • Tap Auto-scan / Permission"),
                 12);
           LinearLayout scanBtns = row();
           tonalButton(scanBtns, t("ตรวจต่อ", "Scan more"), () -> scan(null));

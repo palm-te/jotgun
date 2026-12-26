@@ -3,7 +3,7 @@ package th.co.harngun;
 import android.content.*;
 import android.graphics.*;
 import android.net.Uri;
-import android.provider.DocumentsContract;
+import android.os.Build;
 import android.provider.MediaStore;
 import com.googlecode.tesseract.android.ResultIterator;
 import com.googlecode.tesseract.android.TessBaseAPI;
@@ -167,88 +167,57 @@ class Photos {
       }
     }
     Map<Uri, Boolean> images = new LinkedHashMap<>();
-    boolean folderError = false;
     if (picked != null) images.put(picked, true);
-    else {
+    else if (Main.canReadGallery(c)) {
       long since = p.getLong("since", 0);
-      String folder = p.getString("slipFolder", "");
-      if (!folder.isEmpty()) {
-        try {
-          Uri tree = Uri.parse(folder);
-          Uri children =
-              DocumentsContract.buildChildDocumentsUriUsingTree(
-                  tree, DocumentsContract.getTreeDocumentId(tree));
-          try (android.database.Cursor cur =
-              c.getContentResolver()
-                  .query(
-                      children,
-                      new String[] {"document_id", "mime_type", "last_modified", "_size"},
-                      null,
-                      null,
-                      null)) {
-            if (cur == null) throw new IOException();
-            while (images.size() < 30 && cur.moveToNext()) {
-              if (!Objects.toString(cur.getString(1), "").startsWith("image/")
-                  || (cur.getLong(2) > 0 && cur.getLong(2) / 1000 < since)) continue;
-              Uri key =
-                  DocumentsContract.buildDocumentUriUsingTree(tree, cur.getString(0))
-                      .buildUpon()
-                      .fragment(cur.getString(2) + "-" + cur.getString(3))
-                      .build();
-              if (!p.contains("folderSeen" + key)) images.put(key, true);
-            }
-          }
-        } catch (Exception e) {
-          folderError = true;
+      String sinceStr = Long.toString(since);
+      Uri base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+      String[] cols =
+          Build.VERSION.SDK_INT >= 29
+              ? new String[] {"_id", "date_modified", "_size", "bucket_display_name", "relative_path"}
+              : new String[] {"_id", "date_modified", "_size", "bucket_display_name"};
+      List<Uri> others = new ArrayList<>();
+      try (android.database.Cursor cur =
+          c.getContentResolver()
+              .query(
+                  base,
+                  cols,
+                  "date_added>=? OR date_modified>=?",
+                  new String[] {sinceStr, sinceStr},
+                  "date_added DESC, date_modified DESC")) {
+        while (cur != null && images.size() < 30 && cur.moveToNext()) {
+          String relPath = Build.VERSION.SDK_INT >= 29 ? cur.getString(4) : null;
+          boolean bank = Rules.bankAlbum(cur.getString(3), relPath);
+          if (!bank && others.size() >= 30) continue;
+          Uri key =
+              ContentUris.withAppendedId(base, cur.getLong(0))
+                  .buildUpon()
+                  .fragment(cur.getString(1) + "-" + cur.getString(2))
+                  .build();
+          if (bank) {
+            if (!p.contains("folderSeen" + key)) images.put(key, true);
+          } else if (!p.contains("seen" + key)) others.add(key);
         }
       }
-      if (images.size() < 30 && Main.canReadGallery(c)) {
-        Uri base = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-        List<Uri> others = new ArrayList<>();
-        try (android.database.Cursor cur =
-            c.getContentResolver()
-                .query(
-                    base,
-                    new String[] {"_id", "date_modified", "_size", "bucket_display_name"},
-                    "date_added>=?",
-                    new String[] {Long.toString(since)},
-                    "date_added DESC")) {
-          while (cur != null && images.size() < 30 && cur.moveToNext()) {
-            boolean scb = Rules.scbAlbum(cur.getString(3));
-            if (!scb && others.size() >= 30) continue;
-            Uri key =
-                ContentUris.withAppendedId(base, cur.getLong(0))
-                    .buildUpon()
-                    .fragment(cur.getString(1) + "-" + cur.getString(2))
-                    .build();
-            if (scb) {
-              if (!p.contains("folderSeen" + key)) images.put(key, true);
-            } else if (!p.contains("seen" + key)) others.add(key);
-          }
-        }
-        for (Uri key : others) {
-          if (images.size() >= 30) break;
-          images.put(key, false);
-        }
+      for (Uri key : others) {
+        if (images.size() >= 30) break;
+        images.put(key, false);
       }
     }
     if (images.isEmpty())
-      return folderError
-          ? I18n.t(
-              "เปิดโฟลเดอร์ไม่ได้ • เลือกโฟลเดอร์สลิปอีกครั้ง",
-              "Unable to open folder • Please select the slip folder again")
-          : I18n.t("ไม่มีรูปใหม่ที่เข้าถึงได้", "No new accessible images");
+      return I18n.t("ไม่มีรูปใหม่ที่เข้าถึงได้", "No new accessible images");
     TessBaseAPI api = new TessBaseAPI();
     try {
       if (!api.init(c.getFilesDir().getPath(), "tha+eng", TessBaseAPI.OEM_LSTM_ONLY))
         throw new IOException();
       api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
-      int errors = 0;
+      int errors = 0, found = 0;
       for (Uri key : images.keySet())
         try {
           Uri u = key.buildUpon().fragment(null).build();
           MessageDigest md = MessageDigest.getInstance("SHA-256");
           try (InputStream in = c.getContentResolver().openInputStream(u)) {
+            if (in == null) throw new IOException();
             while ((n = in.read(buf)) != -1) md.update(buf, 0, n);
           }
           String id = "photo-" + android.util.Base64.encodeToString(md.digest(), 11);
@@ -275,6 +244,7 @@ class Photos {
                         .put("destination", dest)
                         .put("amount", amt);
                 p.edit().putString(id, j.toString()).commit();
+                found++;
               }
             } finally {
               api.clear();
@@ -286,14 +256,13 @@ class Photos {
         } catch (Exception e) {
           errors++;
         }
-      if (folderError)
-        return I18n.t(
-            "เปิดโฟลเดอร์ไม่ได้ • เลือกโฟลเดอร์สลิปอีกครั้ง",
-            "Unable to open folder • Please select the slip folder again");
       if (errors > 0) throw new IOException();
       return I18n.t(
-              "ตรวจแล้ว " + images.size() + " รูป",
-              "Scanned " + images.size() + (images.size() == 1 ? " image" : " images"))
+              "ตรวจแล้ว " + images.size() + " รูป" + (found > 0 ? " • พบสลิป " + found + " ใบ" : ""),
+              "Scanned "
+                  + images.size()
+                  + (images.size() == 1 ? " image" : " images")
+                  + (found > 0 ? " • Found " + found + (found == 1 ? " slip" : " slips") : ""))
           + (images.size() == 30
               ? I18n.t(" • กดตรวจต่อเพื่ออ่านชุดถัดไป", " • Tap Scan more for the next batch")
               : "");
