@@ -15,8 +15,10 @@ import java.util.*;
 import org.json.*;
 
 class Gemini {
-  private static final String ENDPOINT =
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+  private static final String[] MODELS = {
+    "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.6-flash"
+  };
+  private static final String BASE = "https://generativelanguage.googleapis.com/v1beta/models/";
 
   static boolean isEnabled(Context c) {
     SharedPreferences mode = c.getSharedPreferences("mode", 0);
@@ -94,9 +96,9 @@ class Gemini {
                                     .put(
                                         new JSONObject()
                                             .put(
-                                                "inline_data",
+                                                "inlineData",
                                                 new JSONObject()
-                                                    .put("mime_type", "image/jpeg")
+                                                    .put("mimeType", "image/jpeg")
                                                     .put("data", b64))))))
             .put(
                 "generationConfig",
@@ -104,7 +106,24 @@ class Gemini {
                     .put("responseMimeType", "application/json")
                     .put("temperature", 0));
 
-    HttpURLConnection conn = (HttpURLConnection) new URL(ENDPOINT).openConnection();
+    Exception lastErr = null;
+    for (String model : MODELS) {
+      try {
+        return callModel(model, key, body, categories);
+      } catch (Exception e) {
+        lastErr = e;
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        // Don't retry other models on invalid API key (401/403).
+        if (msg.startsWith("HTTP 401") || msg.startsWith("HTTP 403")) throw e;
+      }
+    }
+    throw lastErr != null ? lastErr : new IOException("API failed");
+  }
+
+  private static JSONObject callModel(
+      String model, String key, JSONObject body, List<String> categories) throws Exception {
+    HttpURLConnection conn =
+        (HttpURLConnection) new URL(BASE + model + ":generateContent").openConnection();
     conn.setConnectTimeout(15000);
     conn.setReadTimeout(25000);
     conn.setRequestMethod("POST");
@@ -124,19 +143,35 @@ class Gemini {
           while ((line = br.readLine()) != null) sb.append(line);
         }
       }
-      if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+      if (code < 200 || code >= 300) {
+        String detail = "";
+        try {
+          detail = new JSONObject(sb.toString()).getJSONObject("error").optString("message", "");
+        } catch (Exception ignored) {
+        }
+        if (detail.length() > 80) detail = detail.substring(0, 80);
+        throw new IOException("HTTP " + code + (detail.isEmpty() ? "" : ": " + detail));
+      }
       JSONObject resp = new JSONObject(sb.toString());
-      String text =
+      JSONArray parts =
           resp.getJSONArray("candidates")
               .getJSONObject(0)
               .getJSONObject("content")
-              .getJSONArray("parts")
-              .getJSONObject(0)
-              .getString("text")
-              .trim();
+              .getJSONArray("parts");
+      String text = "";
+      for (int i = parts.length() - 1; i >= 0; i--) {
+        JSONObject part = parts.getJSONObject(i);
+        if (!part.optBoolean("thought", false) && part.has("text")) {
+          text = part.getString("text").trim();
+          if (!text.isEmpty()) break;
+        }
+      }
+      if (text.isEmpty()) throw new IOException("Empty response");
       if (text.startsWith("```")) {
         text = text.replaceAll("^```(?:json)?\\s*", "").replaceAll("\\s*```$", "").trim();
       }
+      int start = text.indexOf('{'), end = text.lastIndexOf('}');
+      if (start >= 0 && end > start) text = text.substring(start, end + 1);
       return sanitize(new JSONObject(text), categories);
     } finally {
       conn.disconnect();

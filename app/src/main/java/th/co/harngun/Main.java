@@ -2417,14 +2417,13 @@ public class Main extends Activity {
                           toast(t("✨ AI อ่านสลิปเรียบร้อย", "✨ AI parsed slip"));
                         });
                   } catch (Exception ex) {
+                    String err = ex.getMessage() == null ? "" : " (" + ex.getMessage() + ")";
                     runOnUiThread(
                         () -> {
                           aiBtnHolder[0].setEnabled(true);
                           aiBtnHolder[0].setText(t("✨ อ่านซ้ำด้วย AI", "✨ AI re-scan"));
                           toast(
-                              t(
-                                  "เรียก AI ไม่สำเร็จ ตรวจอินเทอร์เน็ตหรือ Gemini API Key",
-                                  "AI failed. Check internet or Gemini API Key."));
+                              t("เรียก AI ไม่สำเร็จ", "AI failed") + err);
                         });
                   }
                 });
