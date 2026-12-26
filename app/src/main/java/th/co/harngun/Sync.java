@@ -2,6 +2,7 @@ package th.co.harngun;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.security.keystore.*;
 import android.util.Base64;
@@ -96,9 +97,16 @@ class Sync {
     }
   }
 
+  static JSONObject withGroup(SharedPreferences p, JSONObject q) throws Exception {
+    String g = p.getString("hubGroup", "");
+    if (!g.isEmpty()) q.put("group", g);
+    return q;
+  }
+
   static String request(SharedPreferences p, JSONObject request) throws Exception {
     String url = p.getString("url", ""), token = secret(p.getString("key", ""), false);
-    JSONObject res = call(url, token, "", request.put("id", p.getString("sheet", "")));
+    JSONObject res =
+        call(url, token, "", withGroup(p, request.put("id", p.getString("sheet", ""))));
     if (!res.optBoolean("ok"))
       return I18n.t(
           "ไม่สำเร็จ ตรวจชื่อ Gmail และสิทธิ์แชร์ หรือส่งเชิญซ้ำ",
@@ -167,11 +175,13 @@ class Sync {
               url,
               token,
               "",
-              new JSONObject()
-                  .put("action", "categories")
-                  .put("id", p.getString("sheet", ""))
-                  .put("base", expected)
-                  .put("categories", next));
+              withGroup(
+                  p,
+                  new JSONObject()
+                      .put("action", "categories")
+                      .put("id", p.getString("sheet", ""))
+                      .put("base", expected)
+                      .put("categories", next)));
       if (result.optBoolean("invalid")) return CategoryResult.INVALID;
       if (!result.optBoolean("ok") && !result.optBoolean("conflict")) return CategoryResult.DENIED;
       JSONArray current = result.getJSONArray("categories");
@@ -195,24 +205,115 @@ class Sync {
         "Invite link expired or already used. Please request a new link.");
   }
 
-  static String join(SharedPreferences p, String url, String code) throws Exception {
+  static String joinGroup(Context c, String url, String code) throws Exception {
     JSONObject res = call(url, "", "", new JSONObject().put("action", "join").put("code", code));
     if (!res.optBoolean("ok")) return joinExpired();
     String token = res.getString("token");
-    JSONObject list = call(url, token, "", new JSONObject().put("action", "list"));
+    String hubGroup = res.optString("group", "");
+    String groupName = res.optString("groupName", I18n.t("กลุ่มหลัก", "Main group"));
+    JSONObject listReq = new JSONObject().put("action", "list");
+    if (!hubGroup.isEmpty()) listReq.put("group", hubGroup);
+    JSONObject list = call(url, token, "", listReq);
     if (!list.optBoolean("ok"))
       return I18n.t(
           "ตรวจสิทธิ์ Gmail แล้วขอลิงก์ใหม่", "Check Gmail permissions and request a new link");
-    if (!p.getString("sheet", list.getString("id")).equals(list.getString("id")))
+    String localId = hubGroup.isEmpty() ? "shared" : hubGroup;
+    String prefName = hubGroup.isEmpty() ? "shared" : "grp_" + hubGroup;
+    SharedPreferences gp = c.getSharedPreferences(prefName, 0);
+    if (hubGroup.isEmpty() && !gp.getString("sheet", list.getString("id")).equals(list.getString("id")))
       return I18n.t(
           "เครื่องนี้เชื่อมกับชีตอื่นแล้ว", "This device is already linked to another sheet");
-    p.edit()
+    gp.edit()
         .putString("url", url)
         .putString("key", secret(token, true))
         .putString("member", res.getString("member"))
+        .putString("hubGroup", hubGroup)
+        .putString("groupName", groupName)
+        .putString("sheet", list.getString("id"))
         .putBoolean("linked", true)
         .commit();
-    return run(p);
+    Groups.upsert(c, localId, groupName, prefName);
+    Groups.setActive(c, localId);
+    return run(gp);
+  }
+
+  static String joinHub(Context c, String url, String code) throws Exception {
+    JSONObject res = call(url, "", "", new JSONObject().put("action", "hubJoin").put("code", code));
+    if (!res.optBoolean("ok")) return joinExpired();
+    String hubToken = res.getString("hubToken");
+    Groups.saveHub(c, url, hubToken);
+    return I18n.t("เชื่อมต่อ Personal Hub แล้ว ✨", "Personal Hub connected ✨");
+  }
+
+  static List<String[]> listFolders(Context c) throws Exception {
+    JSONObject res =
+        call(Groups.hubUrl(c), Groups.hubToken(c), "", new JSONObject().put("action", "folders"));
+    if (!res.optBoolean("ok")) throw new IOException("folders failed");
+    JSONArray arr = res.getJSONArray("folders");
+    List<String[]> out = new ArrayList<>();
+    for (int i = 0; i < arr.length(); i++) {
+      JSONObject f = arr.getJSONObject(i);
+      out.add(new String[] {f.getString("id"), f.getString("name")});
+    }
+    return out;
+  }
+
+  static String createGroup(Context c, String groupName, String ownerName, String folderId)
+      throws Exception {
+    JSONObject res =
+        call(
+            Groups.hubUrl(c),
+            Groups.hubToken(c),
+            "",
+            new JSONObject()
+                .put("action", "createGroup")
+                .put("groupName", groupName)
+                .put("ownerName", ownerName)
+                .put("folderId", folderId));
+    if (!res.optBoolean("ok"))
+      return I18n.t("สร้างกลุ่มไม่สำเร็จ ตรวจสิทธิ์ Hub", "Failed to create group. Check Hub access.");
+    JSONObject g = res.getJSONObject("group");
+    String gid = g.getString("id");
+    String prefName = "grp_" + gid;
+    SharedPreferences gp = c.getSharedPreferences(prefName, 0);
+    gp.edit()
+        .putString("url", Groups.hubUrl(c))
+        .putString("key", secret(g.getString("token"), true))
+        .putString("member", g.getString("member"))
+        .putString("hubGroup", gid)
+        .putString("groupName", g.getString("name"))
+        .putString("sheet", g.getString("sheetId"))
+        .putBoolean("owner", true)
+        .putBoolean("linked", true)
+        .commit();
+    Groups.upsert(c, gid, g.getString("name"), prefName);
+    Groups.setActive(c, gid);
+    return I18n.t("สร้างกลุ่ม \"" + g.getString("name") + "\" แล้ว • ", "Created \"" + g.getString("name") + "\" • ")
+        + run(gp);
+  }
+
+  static String rollover(SharedPreferences p, String newName, boolean carryForward) throws Exception {
+    String url = p.getString("url", ""), token = secret(p.getString("key", ""), false);
+    JSONObject res =
+        call(
+            url,
+            token,
+            "",
+            withGroup(
+                p,
+                new JSONObject()
+                    .put("action", "rollover")
+                    .put("id", p.getString("sheet", ""))
+                    .put("newName", newName)
+                    .put("carryForward", carryForward)));
+    if (!res.optBoolean("ok"))
+      return I18n.t("ปิดรอบขึ้นชีตใหม่ไม่สำเร็จ", "Rollover failed");
+    p.edit().putString("sheet", res.getString("sheetId")).commit();
+    int carried = res.optInt("carried", 0);
+    return I18n.t(
+            "ขึ้นชีตใหม่แล้ว" + (carried > 0 ? " (ยกยอดค้าง " + carried + " รายการ)" : "") + " • ",
+            "Rolled over to new sheet" + (carried > 0 ? " (" + carried + " balance carried)" : "") + " • ")
+        + run(p);
   }
 
   static void receiveCategories(SharedPreferences p, JSONObject response) throws Exception {
@@ -224,14 +325,15 @@ class Sync {
   static String run(SharedPreferences p) throws Exception {
     String url = p.getString("url", ""),
         token = secret(p.getString("key", ""), false),
-        member = p.getString("member", "");
-    JSONObject q = call(url, token, member, new JSONObject().put("action", "list"));
+        member = p.getString("member", ""),
+        hubGroup = p.getString("hubGroup", "");
+    JSONObject q = call(url, token, member, withGroup(p, new JSONObject().put("action", "list")));
     if (!q.optBoolean("ok"))
       return I18n.t(
           "ตรวจสิทธิ์ Google Sheets หรือขอลิงก์ใหม่จากเจ้าของ",
           "Check Google Sheets access or request a new link from the owner");
     String id = q.getString("id");
-    if (!id.equals(p.getString("sheet", id)))
+    if (hubGroup.isEmpty() && !id.equals(p.getString("sheet", id)))
       return I18n.t("กรุณาใช้ชีตเดิม", "Please use the original sheet");
     if (!q.has("owner"))
       return I18n.t(
@@ -245,7 +347,10 @@ class Sync {
             .putString("names", remote.toString())
             .putString("member", q.getString("member"))
             .putBoolean("owner", q.getBoolean("owner"))
+            .putInt("maxRows", q.optInt("maxRows", 500))
             .putString("cache", q.getJSONArray("records").toString());
+    if (q.has("archives")) state.putString("archives", q.getJSONArray("archives").toString());
+    if (!q.optString("groupName").isEmpty()) state.putString("groupName", q.optString("groupName"));
     if (before.length() > 0 && !before.toString().equals(remote.toString())) {
       for (String key : p.getAll().keySet())
         if (key.startsWith("out-")) {
@@ -264,11 +369,13 @@ class Sync {
                 url,
                 token,
                 member,
-                new JSONObject()
-                    .put("action", "save")
-                    .put("id", id)
-                    .put("record", row)
-                    .put("base", row.optString("version")));
+                withGroup(
+                    p,
+                    new JSONObject()
+                        .put("action", "save")
+                        .put("id", id)
+                        .put("record", row)
+                        .put("base", row.optString("version"))));
         if (result.optBoolean("ok")) sent = true;
         else if (result.optBoolean("conflict"))
           p.edit().putBoolean("conflict-" + row.getString("id"), true).apply();
@@ -277,7 +384,7 @@ class Sync {
               "บันทึกไม่สำเร็จ ตรวจข้อมูลและขนาดชีต", "Save failed. Check data and sheet size.");
       }
     if (sent) {
-      q = call(url, token, member, new JSONObject().put("action", "list"));
+      q = call(url, token, member, withGroup(p, new JSONObject().put("action", "list")));
       if (!q.optBoolean("ok") || !id.equals(q.optString("id")))
         return I18n.t("ตรวจสิทธิ์และชีตปลายทาง", "Check permissions and target sheet");
       receiveCategories(p, q);

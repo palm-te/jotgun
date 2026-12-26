@@ -23,13 +23,13 @@ public class Main extends Activity {
   static boolean scanning, syncing;
   static Main active;
   static String scanStatus = "", status = "";
-  SharedPreferences p;
+  SharedPreferences p, slips;
   LinearLayout body;
   TextView heading, subStatus, memberPill, slipBadge;
   View[] navPills = new View[4];
   ImageView[] navIcons = new ImageView[4];
   TextView[] navLabels = new TextView[4];
-  int entryFilter = 0, lastInboxCount = 0;
+  int entryFilter = 0, lastInboxCount = 0, entryLimit = 100;
 
   static final int[] RING_COLORS = {0xff00897b, 0xff7e57c2, 0xffef6c00, 0xff1e88e5, 0xffd81b60};
 
@@ -92,8 +92,12 @@ public class Main extends Activity {
   }
 
   String[] names() {
+    return names(p);
+  }
+
+  String[] names(SharedPreferences prefs) {
     try {
-      JSONArray data = new JSONArray(p.getString("names", "[\"ฉัน\",\"เพื่อน\"]"));
+      JSONArray data = new JSONArray(prefs.getString("names", "[\"ฉัน\",\"เพื่อน\"]"));
       String[] values = new String[data.length()];
       for (int i = 0; i < values.length; i++) values[i] = data.getString(i);
       return values;
@@ -194,64 +198,275 @@ public class Main extends Activity {
   void accept(Uri uri) {
     if (uri == null) return;
     String deployment = "", code = "";
+    boolean isHub = false;
     if ("harngun".equals(uri.getScheme())
-        && "join".equals(uri.getHost())
+        && ("join".equals(uri.getHost()) || "hub".equals(uri.getHost()))
         && uri.getPathSegments().size() == 2) {
+      isHub = "hub".equals(uri.getHost());
       deployment = uri.getPathSegments().get(0);
       code = uri.getPathSegments().get(1);
     } else if ("https".equals(uri.getScheme())
         && "script.google.com".equals(uri.getHost())
         && uri.getPath().matches("/macros/s/[a-zA-Z0-9_-]+/exec")) {
       deployment = uri.getPathSegments().get(2);
-      code = uri.getQueryParameter("join");
+      String hubParam = uri.getQueryParameter("hub");
+      if (hubParam != null && !hubParam.isEmpty()) {
+        isHub = true;
+        code = hubParam;
+      } else {
+        code = uri.getQueryParameter("join");
+      }
     }
     if (!deployment.matches("[a-zA-Z0-9_-]+") || code == null || !code.matches("[a-f0-9-]{72}")) {
-      toast(t("ลิงก์เชิญไม่ถูกต้อง", "Invalid invite link"));
+      toast(t("ลิงก์ไม่ถูกต้อง", "Invalid link"));
       return;
     }
     String url = "https://script.google.com/macros/s/" + deployment + "/exec", ticket = code;
-    if (getSharedPreferences("shared", 0).contains("sheet")
-        && !url.equals(getSharedPreferences("shared", 0).getString("url", ""))) {
-      toast(t("เชื่อมกับกลุ่มอื่นแล้ว", "Already linked to another group"));
-      return;
-    }
-
+    boolean hubLink = isHub;
     new AlertDialog.Builder(this)
-        .setTitle(t("เข้ากลุ่มจดกัน", "Join JotGun group"))
+        .setTitle(
+            hubLink
+                ? t("เชื่อมต่อ Personal Hub", "Connect Personal Hub")
+                : t("เข้ากลุ่มจดกัน", "Join JotGun group"))
         .setMessage(
-            t(
-                "ยืนยันคำเชิญจากเจ้าของกลุ่มที่คุณรู้จักเพื่อเชื่อมกับ Google Sheets",
-                "Confirm the invite from a group owner you know to connect to Google Sheets"))
+            hubLink
+                ? t(
+                    "เชื่อม Personal Hub เพื่อสร้างหลายกลุ่ม เลือกโฟลเดอร์ Google Drive และแยกไฟล์ชีตได้จากในแอป",
+                    "Connect Personal Hub to create multiple groups, choose Google Drive folders, and manage separate sheets in-app")
+                : t(
+                    "ยืนยันคำเชิญจากเจ้าของกลุ่มที่คุณรู้จักเพื่อเชื่อมกับ Google Sheets",
+                    "Confirm the invite from a group owner you know to connect to Google Sheets"))
         .setPositiveButton(
-            t("เข้าร่วม", "Join"),
+            hubLink ? t("เชื่อมต่อ", "Connect") : t("เข้าร่วม", "Join"),
             (d, w) ->
                 task(
                     () -> {
-                      SharedPreferences shared = getSharedPreferences("shared", 0);
-                      String result = Sync.join(shared, url, ticket);
-                      if (shared.contains("sheet")
-                          && shared.getBoolean("linked", false)
-                          && !result.equals(Sync.joinExpired())) {
-                        getSharedPreferences("mode", 0).edit().putBoolean("group", true).apply();
-                        runOnUiThread(
-                            () -> {
-                              p = shared;
-                              render();
-                            });
-                      }
+                      String result =
+                          hubLink
+                              ? Sync.joinHub(getApplicationContext(), url, ticket)
+                              : Sync.joinGroup(getApplicationContext(), url, ticket);
+                      runOnUiThread(
+                          () -> {
+                            p = Groups.prefs(this, Groups.activeId(this));
+                            entryLimit = 100;
+                            render();
+                          });
                       return result;
                     }))
-        .setNegativeButton(t("กลับ", "Cancel"), null)
+        .setNegativeButton(t("ยกเลิก", "Cancel"), null)
         .show();
   }
 
   void paste() {
     LinearLayout l = col();
-    EditText link = field(l, t("วางลิงก์จากอีเมลเชิญ", "Paste link from invite email"), "");
+    EditText link =
+        field(l, t("วางลิงก์เชิญกลุ่ม หรือ ลิงก์ Personal Hub", "Paste group invite or Hub link"), "");
     new AlertDialog.Builder(this)
+        .setTitle(t("วางลิงก์เชื่อมต่อ", "Paste link"))
         .setView(l)
         .setPositiveButton(t("เปิดลิงก์", "Open link"), (d, w) -> accept(Uri.parse(str(link))))
-        .setNegativeButton(t("กลับ", "Cancel"), null)
+        .setNegativeButton(t("ยกเลิก", "Cancel"), null)
+        .show();
+  }
+
+  void openGroupSwitcher() {
+    LinearLayout l = col();
+    String curId = Groups.activeId(this);
+    List<Groups.Entry> all = Groups.list(this);
+    AlertDialog[] dlgRef = {null};
+    for (Groups.Entry g : all) {
+      boolean active = g.id.equals(curId);
+      LinearLayout item = row();
+      item.setPadding(dp(12), dp(11), dp(12), dp(11));
+      style(item, active ? 0xffcdeee4 : 0xfff4f8f6, 18, active ? 0xff006b5b : 0xffe3ece8);
+      TextView nm = new TextView(this);
+      nm.setText((active ? "✓  " : "") + g.name);
+      nm.setTextSize(14.5f);
+      nm.setTextColor(active ? 0xff005144 : 0xff141d1a);
+      nm.setTypeface(Typeface.DEFAULT, active ? Typeface.BOLD : Typeface.NORMAL);
+      item.addView(nm, new LinearLayout.LayoutParams(0, -2, 1));
+      badge(
+          item,
+          g.isLocal ? t("ในเครื่อง", "Local") : "Sheets",
+          g.isLocal ? 0xffe8f1ed : 0xffe6f4ef,
+          g.isLocal ? 0xff46534e : 0xff006b5b);
+      item.setOnClickListener(
+          v -> {
+            if (syncing) {
+              toast(t("รอซิงก์เสร็จก่อน", "Please wait for sync to finish"));
+              return;
+            }
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            Groups.setActive(this, g.id);
+            p = Groups.prefs(this, g.id);
+            status = "";
+            entryLimit = 100;
+            render();
+            sync();
+          });
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+      lp.setMargins(0, dp(3), 0, dp(5));
+      l.addView(item, lp);
+    }
+    button(
+        l,
+        t("＋ สร้างกลุ่มใหม่", "＋ Create new group"),
+        () -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          if (Groups.hasHub(this)) createGroupDialog();
+          else setupHubWizard();
+        });
+    tonalButton(
+        l,
+        t("วางลิงก์เชิญ / ลิงก์ Hub", "Paste invite / Hub link"),
+        () -> {
+          if (dlgRef[0] != null) dlgRef[0].dismiss();
+          paste();
+        });
+    ScrollView sv = new ScrollView(this);
+    sv.addView(l);
+    dlgRef[0] =
+        new AlertDialog.Builder(this)
+            .setTitle(t("สลับกลุ่ม / โหมดใช้งาน", "Switch group"))
+            .setView(sv)
+            .setNegativeButton(t("ปิด", "Close"), null)
+            .show();
+  }
+
+  void setupHubWizard() {
+    LinearLayout l = col();
+    muted(
+        l,
+        t(
+            "ตั้งค่า Personal Hub แค่ครั้งเดียว หลังจากนั้นสร้างได้หลายกลุ่ม เลือกโฟลเดอร์ Google Drive เก็บชีตแยกไฟล์ และปิดรอบขึ้นชีตใหม่ได้จากในแอปเลย:\n\n"
+                + "1. เปิด script.google.com วาง backend/Code.gs รุ่นล่าสุดแล้วบันทึก\n"
+                + "2. กด Deploy → New deployment → Web app (Execute as Me / Anyone)\n"
+                + "3. เลือกฟังก์ชัน setupHub แล้วกด Run (ระบบจะส่งลิงก์เข้า Gmail ของคุณ)\n"
+                + "4. แตะลิงก์ในอีเมล หรือคัดลอกมาวางด้านล่าง",
+            "Set up Personal Hub once to create unlimited groups, choose Google Drive folders, and roll over sheets from the app:\n\n"
+                + "1. Open script.google.com, paste the latest backend/Code.gs and Save\n"
+                + "2. Deploy → New deployment → Web app (Execute as Me / Anyone)\n"
+                + "3. Run function setupHub (sends a one-time link to your Gmail)\n"
+                + "4. Tap the email link or paste it below"),
+        13);
+    button(
+        l,
+        t("เปิด Apps Script", "Open Apps Script"),
+        () -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://script.google.com/"))));
+    tonalButton(l, t("วางลิงก์ Personal Hub", "Paste Hub link"), this::paste);
+    if (Groups.hasHub(this))
+      subtleButton(
+          l,
+          t("ยกเลิกการเชื่อม Hub", "Disconnect Hub"),
+          () -> {
+            Groups.clearHub(this);
+            render();
+            toast(t("ยกเลิกการเชื่อม Hub แล้ว", "Hub disconnected"));
+          });
+    ScrollView sv = new ScrollView(this);
+    sv.addView(l);
+    new AlertDialog.Builder(this)
+        .setTitle(t("ตั้งค่า Personal Hub", "Personal Hub setup"))
+        .setView(sv)
+        .setNegativeButton(t("ปิด", "Close"), null)
+        .show();
+  }
+
+  void createGroupDialog() {
+    toast(t("กำลังโหลดโฟลเดอร์ Google Drive…", "Loading Google Drive folders…"));
+    network.execute(
+        () -> {
+          List<String[]> folders;
+          try {
+            folders = Sync.listFolders(getApplicationContext());
+          } catch (Exception e) {
+            folders = Collections.singletonList(new String[] {"root", "My Drive"});
+          }
+          List<String[]> finalFolders = folders;
+          runOnUiThread(
+              () -> {
+                if (isDestroyed() || isFinishing()) return;
+                LinearLayout l = col();
+                EditText gName =
+                    field(l, t("ชื่อกลุ่ม (จะเป็นชื่อไฟล์ Google Sheets)", "Group name (Sheet title)"), "");
+                gName.setHint(t("เช่น ค่าบ้าน, ทริปญี่ปุ่น", "e.g. Home, Japan Trip"));
+                EditText ownerName = field(l, t("ชื่อของคุณในกลุ่มนี้", "Your name in this group"), member());
+                String[] fIds = new String[finalFolders.size()];
+                String[] fNames = new String[finalFolders.size()];
+                for (int i = 0; i < finalFolders.size(); i++) {
+                  fIds[i] = finalFolders.get(i)[0];
+                  fNames[i] = finalFolders.get(i)[1];
+                }
+                Spinner folderSpin =
+                    select(
+                        l,
+                        t("โฟลเดอร์ Google Drive ที่เก็บชีต", "Google Drive folder"),
+                        fIds,
+                        fNames,
+                        fIds[0]);
+                AlertDialog dlg =
+                    new AlertDialog.Builder(this)
+                        .setTitle(t("สร้างกลุ่มใหม่", "Create new group"))
+                        .setView(l)
+                        .setPositiveButton(t("สร้างกลุ่ม", "Create"), null)
+                        .setNegativeButton(t("ยกเลิก", "Cancel"), null)
+                        .show();
+                dlg.getButton(-1)
+                    .setOnClickListener(
+                        v -> {
+                          String gn = str(gName), on = str(ownerName);
+                          if (gn.isEmpty() || gn.length() > 60) {
+                            gName.setError(t("กรอกชื่อกลุ่มไม่เกิน 60 ตัว", "Enter group name (max 60 chars)"));
+                            return;
+                          }
+                          if (!on.matches("[\\p{L}\\p{M}][\\p{L}\\p{M}\\p{N} ._-]{0,29}")) {
+                            ownerName.setError(
+                                t("ขึ้นต้นด้วยตัวอักษร ไม่เกิน 30 ตัว", "Start with a letter, up to 30 chars"));
+                            return;
+                          }
+                          String fId = fIds[folderSpin.getSelectedItemPosition()];
+                          dlg.dismiss();
+                          task(
+                              () -> {
+                                String res = Sync.createGroup(getApplicationContext(), gn, on, fId);
+                                runOnUiThread(
+                                    () -> {
+                                      p = Groups.prefs(this, Groups.activeId(this));
+                                      entryLimit = 100;
+                                      render();
+                                    });
+                                return res;
+                              });
+                        });
+              });
+        });
+  }
+
+  void rolloverDialog() {
+    LinearLayout l = col();
+    muted(
+        l,
+        t(
+            "ระบบจะเก็บชีตเดิมเป็น Archive ในโฟลเดอร์เดิม สร้างไฟล์ Google Sheets ใหม่ (รองรับ 2,500 รายการ) แชร์ให้สมาชิกเดิมครบทุกคน และสลับชีตให้แอปของทุกคนอัตโนมัติ",
+            "Archives the current sheet in the same folder, creates a fresh 2,500-row sheet shared with all members, and auto-switches everyone's app."),
+        13);
+    String curName = Groups.active(this).name;
+    EditText nextName = field(l, t("ชื่อชีตใหม่", "New sheet name"), curName);
+    CheckBox carry = new CheckBox(this);
+    carry.setText(t("ยกยอดค้างที่ยังไม่เคลียร์ไปชีตใหม่ด้วย", "Carry forward unsettled balances"));
+    carry.setChecked(true);
+    l.addView(carry);
+    new AlertDialog.Builder(this)
+        .setTitle(t("ปิดรอบ / ขึ้นชีตใหม่", "Close period & new sheet"))
+        .setView(l)
+        .setPositiveButton(
+            t("ขึ้นชีตใหม่เลย", "Roll over now"),
+            (d, w) -> {
+              String nn = str(nextName).isEmpty() ? curName : str(nextName);
+              boolean cf = carry.isChecked();
+              task(() -> Sync.rollover(p, nn, cf));
+            })
+        .setNegativeButton(t("ยกเลิก", "Cancel"), null)
         .show();
   }
 
@@ -530,7 +745,11 @@ public class Main extends Activity {
   }
 
   String member() {
-    return p.getString("member", names()[0]);
+    return member(p);
+  }
+
+  String member(SharedPreferences prefs) {
+    return prefs.getString("member", names(prefs)[0]);
   }
 
   void toast(String s) {
@@ -541,8 +760,10 @@ public class Main extends Activity {
     super.onCreate(b);
     SharedPreferences mode = getSharedPreferences("mode", 0);
     I18n.en = "en".equals(mode.getString("lang", "th"));
-    p = getSharedPreferences(mode.getBoolean("group", false) ? "shared" : "ledger", 0);
-    if (!mode.getBoolean("group", false) && !p.getBoolean("namedV4", false)) {
+    Groups.migrate(this);
+    slips = Groups.slips(this);
+    p = Groups.prefs(this, Groups.activeId(this));
+    if (Groups.LOCAL_ID.equals(Groups.activeId(this)) && !p.getBoolean("namedV4", false)) {
       try {
         SharedPreferences.Editor e =
             p.edit().remove("url").remove("key").remove("member").remove("sheet").remove("cache");
@@ -609,12 +830,7 @@ public class Main extends Activity {
     memberPill.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
     memberPill.setPadding(dp(12), dp(6), dp(12), dp(6));
     style(memberPill, 0xffe6f1ec, 18, 0);
-    memberPill.setOnClickListener(
-        v -> {
-          tab = 3;
-          render();
-          scroll.scrollTo(0, 0);
-        });
+    memberPill.setOnClickListener(v -> openGroupSwitcher());
     header.addView(memberPill, -2, -2);
     root.addView(header, -1, -2);
     scroll = new ScrollView(this);
@@ -750,21 +966,21 @@ public class Main extends Activity {
 
   void scan(Uri u) {
     if (u == null) {
-      if (scanning || !p.contains("since")) return;
+      if (scanning || !slips.contains("since")) return;
       if (!canReadGallery(this)) {
         scanStatus = t("ต้องอนุญาตอ่านรูปก่อน", "Allow photo access first");
         render();
         return;
       }
     }
-    SharedPreferences prefs = p;
+    SharedPreferences slipPrefs = slips;
     scanning = true;
     scanStatus = t("กำลังอ่านรูป…", "Scanning images…");
     render();
     photos.execute(
         () -> {
           try {
-            scanStatus = Photos.scan(getApplicationContext(), prefs, u);
+            scanStatus = Photos.scan(getApplicationContext(), slipPrefs, u);
           } catch (Throwable e) {
             scanStatus =
                 t(
@@ -801,10 +1017,13 @@ public class Main extends Activity {
   void render() {
     if (isDestroyed() || isFinishing()) return;
     boolean groupMode = p.contains("sheet");
+    if (groupMode && !p.getString("groupName", "").isEmpty())
+      Groups.updateName(this, Groups.activeId(this), p.getString("groupName", ""));
+    Groups.Entry activeGroup = Groups.active(this);
     heading.setText(t("จดกัน", "JotGun"));
     String currentStatus = status.isEmpty() ? t("ข้อมูลในเครื่อง", "Local data") : status;
     subStatus.setText("● " + currentStatus + (syncing ? t(" • กำลังซิงก์", " • Syncing") : ""));
-    memberPill.setText(member() + (groupMode ? t(" • กลุ่ม", " • Group") : t(" • ในเครื่อง", " • Local")));
+    memberPill.setText(member() + " • " + activeGroup.name + " ▾");
     body.removeAllViews();
     try {
       Map<String, JSONObject> all = new LinkedHashMap<>();
@@ -814,10 +1033,12 @@ public class Main extends Activity {
         all.put(r.getString("id"), r);
       }
       List<JSONObject> inbox = new ArrayList<>();
+      for (String k : slips.getAll().keySet()) {
+        if (k.startsWith("photo-") && !slips.getString(k, "").isEmpty())
+          inbox.add(new JSONObject(slips.getString(k, "")));
+      }
       int pending = 0;
       for (String k : p.getAll().keySet()) {
-        if (k.startsWith("photo-") && !p.getString(k, "").isEmpty())
-          inbox.add(new JSONObject(p.getString(k, "")));
         if (k.startsWith("out-")) {
           all.put(k.substring(4), new JSONObject(p.getString(k, "")));
           pending++;
@@ -1010,6 +1231,21 @@ public class Main extends Activity {
                 t("รอส่งขึ้นชีต " + pending + " รายการ", pending + " pending upload"),
                 12);
         }
+        int maxRows = p.getInt("maxRows", 500);
+        if (groupMode
+            && p.getBoolean("owner", false)
+            && !p.getString("hubGroup", "").isEmpty()
+            && rows.size() >= (int) (maxRows * 0.85)) {
+          LinearLayout warn = card();
+          badge(warn, t("ชีตใกล้เต็ม", "Sheet nearly full"), 0xfffef1df, 0xffb25e09);
+          muted(
+              warn,
+              t(
+                  "ใช้งานไปแล้ว " + rows.size() + " / " + maxRows + " รายการ แนะนำปิดรอบและขึ้นชีตใหม่",
+                  "Used " + rows.size() + " / " + maxRows + " entries. Consider rolling over to a new sheet."),
+              13);
+          tonalButton(warn, t("ปิดรอบ / ขึ้นชีตใหม่", "Close period & new sheet"), this::rolloverDialog);
+        }
         button(body, t("＋ เพิ่มรายการใหม่", "＋ Add new entry"), () -> edit(new JSONObject()));
       } else if (tab == 1) {
         LinearLayout ctrl = card();
@@ -1020,7 +1256,7 @@ public class Main extends Activity {
         title.setTextColor(0xff141d1a);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        if (p.contains("since")) badge(top, t("อัตโนมัติ: เปิด", "Auto: On"), 0xffe6f4ef, 0xff006b5b);
+        if (slips.contains("since")) badge(top, t("อัตโนมัติ: เปิด", "Auto: On"), 0xffe6f4ef, 0xff006b5b);
         ctrl.addView(top, -1, -2);
         if (!scanStatus.isEmpty()) muted(ctrl, scanStatus, 13);
         HorizontalScrollView actionsScroll = new HorizontalScrollView(this);
@@ -1048,7 +1284,8 @@ public class Main extends Activity {
                     .setItems(
                         new String[] {t("วันนี้", "Today"), t("ย้อนหลัง 7 วัน", "Last 7 days")},
                         (d, i) -> {
-                          p.edit()
+                          slips
+                              .edit()
                               .putLong(
                                   "since",
                                   LocalDate.now()
@@ -1073,11 +1310,11 @@ public class Main extends Activity {
                 "อ่านอัลบั้มสลิปธนาคารไทยอัตโนมัติ (K PLUS, SCB, ttb, MAKE, BBL, KMA, Krungthai, MyMo, TrueMoney ฯลฯ)",
                 "Auto-scans Thai bank slip albums (K PLUS, SCB, ttb, MAKE, BBL, KMA, Krungthai, MyMo, TrueMoney, etc.)"),
             12);
-        if (p.contains("since")) {
+        if (slips.contains("since")) {
           muted(
               ctrl,
               t("เริ่มตรวจ ", "Scanning since ")
-                  + Instant.ofEpochSecond(p.getLong("since", 0))
+                  + Instant.ofEpochSecond(slips.getLong("since", 0))
                       .atZone(ZoneId.systemDefault())
                       .toLocalDate(),
               12);
@@ -1099,7 +1336,7 @@ public class Main extends Activity {
               scanBtns,
               t("หยุดอัตโนมัติ", "Stop auto"),
               () -> {
-                p.edit().remove("since").apply();
+                slips.edit().remove("since").apply();
                 render();
               });
           ctrl.addView(scanBtns, -1, -2);
@@ -1149,9 +1386,8 @@ public class Main extends Activity {
               t("ข้าม", "Skip"),
               () -> {
                 String id = r.optString("photo");
-                p.edit().putString(id, "").apply();
-                if (!getSharedPreferences(p.contains("sheet") ? "ledger" : "shared", 0)
-                    .contains(id)) new File(getFilesDir(), id + ".jpg").delete();
+                slips.edit().putString(id, "").apply();
+                new File(getFilesDir(), id + ".jpg").delete();
                 render();
               });
           c.addView(btnRow, -1, -2);
@@ -1176,6 +1412,7 @@ public class Main extends Activity {
               active ? 0xffffffff : 0xff3f4d47,
               () -> {
                 entryFilter = idx;
+                entryLimit = 100;
                 render();
               });
         }
@@ -1184,11 +1421,18 @@ public class Main extends Activity {
         LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(-1, -2);
         fLp.setMargins(0, 0, 0, dp(10));
         body.addView(filterScroll, fLp);
+        List<JSONObject> filtered = new ArrayList<>();
         for (JSONObject r : rows) {
           String type = r.optString("type");
           if (entryFilter == 1 && !"expense".equals(type)) continue;
           if (entryFilter == 2 && !"settlement".equals(type)) continue;
           if (entryFilter == 3 && !"transfer".equals(type)) continue;
+          filtered.add(r);
+        }
+        int shown = Math.min(entryLimit, filtered.size());
+        for (int idx = 0; idx < shown; idx++) {
+          JSONObject r = filtered.get(idx);
+          String type = r.optString("type");
           String id = r.getString("id");
           LinearLayout c = card();
           LinearLayout top = row();
@@ -1258,6 +1502,17 @@ public class Main extends Activity {
             muted(c, t("รอส่งขึ้นชีต", "Pending sync"), 12);
           else c.setOnClickListener(v -> edit(r));
         }
+        if (shown < filtered.size()) {
+          tonalButton(
+              body,
+              t(
+                  "แสดงเพิ่ม (อีก " + (filtered.size() - shown) + " รายการ)",
+                  "Load more (" + (filtered.size() - shown) + " remaining)"),
+              () -> {
+                entryLimit += 100;
+                render();
+              });
+        }
       } else {
         LinearLayout gen = card();
         TextView genTitle = line(gen, t("ทั่วไป", "General"), 15);
@@ -1266,24 +1521,13 @@ public class Main extends Activity {
         muted(
             gen,
             groupMode
-                ? t("กลุ่ม Google Sheets", "Google Sheets group")
+                ? t("กลุ่มปัจจุบัน: ", "Current group: ") + activeGroup.name
                 : t(
-                    "ใช้ในเครื่อง • รายการส่วนตัวจะไม่ถูกส่งเข้ากลุ่ม",
+                    "โหมดส่วนตัว • รายการจะเก็บในเครื่องนี้เท่านั้น",
                     "Local mode • Private entries stay on this device"),
             13);
         LinearLayout modeRow = row();
-        if (getSharedPreferences("shared", 0).contains("sheet"))
-          subtleButton(
-              modeRow,
-              groupMode ? t("โหมดส่วนตัว", "Local mode") : t("กลับเข้ากลุ่ม", "Back to group"),
-              () -> {
-                if (syncing || scanning) {
-                  toast(t("รอประมวลผลเสร็จก่อน", "Please wait for the current task to finish"));
-                  return;
-                }
-                getSharedPreferences("mode", 0).edit().putBoolean("group", !groupMode).commit();
-                recreate();
-              });
+        subtleButton(modeRow, t("สลับกลุ่ม", "Switch group"), this::openGroupSwitcher);
         if (p.contains("sheet"))
           subtleButton(
               modeRow,
@@ -1296,7 +1540,70 @@ public class Main extends Activity {
                               "https://docs.google.com/spreadsheets/d/"
                                   + p.getString("sheet", "")
                                   + "/edit"))));
-        if (modeRow.getChildCount() > 0) gen.addView(modeRow, -1, -2);
+        gen.addView(modeRow, -1, -2);
+
+        // Personal Hub Multi-Group & Rollover Card
+        LinearLayout hubCard = card();
+        LinearLayout hubHead = row();
+        TextView hubTitle = new TextView(this);
+        hubTitle.setText(t("Personal Hub (หลายกลุ่ม)", "Personal Hub (Multi-group)"));
+        hubTitle.setTextSize(15);
+        hubTitle.setTextColor(0xff141d1a);
+        hubTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        hubHead.addView(hubTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        boolean hubOn = Groups.hasHub(this);
+        badge(
+            hubHead,
+            hubOn ? t("เชื่อมต่อแล้ว ✨", "Connected ✨") : t("ยังไม่ตั้งค่า", "Not set up"),
+            hubOn ? 0xffe6f4ef : 0xffe8f1ed,
+            hubOn ? 0xff006b5b : 0xff55635d);
+        hubCard.addView(hubHead, -1, -2);
+        muted(
+            hubCard,
+            t(
+                "สร้างหลายกลุ่ม แยกไฟล์ Google Sheets เลือกโฟลเดอร์ Google Drive เอง และปิดรอบขึ้นชีตใหม่ได้จากในแอป",
+                "Create multiple groups with separate Google Sheets in your chosen Drive folder, and roll over sheets in-app."),
+            12.5f);
+        LinearLayout hubBtns = row();
+        if (hubOn)
+          button(hubBtns, t("＋ สร้างกลุ่มใหม่", "＋ New group"), this::createGroupDialog);
+        tonalButton(
+            hubBtns,
+            hubOn ? t("จัดการ Hub", "Manage Hub") : t("ตั้งค่า Personal Hub", "Set up Personal Hub"),
+            this::setupHubWizard);
+        hubCard.addView(hubBtns, -1, -2);
+        if (groupMode) {
+          int maxR = p.getInt("maxRows", 500);
+          muted(
+              hubCard,
+              t(
+                  "ขนาดชีตปัจจุบัน: " + rows.size() + " / " + maxR + " รายการ",
+                  "Current sheet capacity: " + rows.size() + " / " + maxR + " entries"),
+              12.5f);
+          if (p.getBoolean("owner", false) && !p.getString("hubGroup", "").isEmpty())
+            subtleButton(
+                hubCard, t("ปิดรอบ / ขึ้นชีตใหม่", "Close period & new sheet"), this::rolloverDialog);
+          try {
+            JSONArray arch = new JSONArray(p.getString("archives", "[]"));
+            if (arch.length() > 0) {
+              muted(hubCard, t("ชีตเก่าย้อนหลัง (Archive):", "Archived sheets:"), 12);
+              for (int i = 0; i < arch.length(); i++) {
+                JSONObject a = arch.getJSONObject(i);
+                String aId = a.optString("sheetId"), aName = a.optString("name");
+                if (aId.isEmpty()) continue;
+                subtleButton(
+                    hubCard,
+                    "📄 " + aName,
+                    () ->
+                        startActivity(
+                            new Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://docs.google.com/spreadsheets/d/" + aId + "/edit"))));
+              }
+            }
+          } catch (Exception ignored) {
+          }
+        }
 
         // Hybrid Smart Slip OCR (Offline + Optional Gemini Vision API)
         LinearLayout aiCard = card();
@@ -1471,10 +1778,18 @@ public class Main extends Activity {
   }
 
   List<String> categories() {
-    return categories(p.getString("groupCategories", "[]"));
+    return categories(p);
+  }
+
+  List<String> categories(SharedPreferences prefs) {
+    return categories(prefs, prefs.getString("groupCategories", "[]"));
   }
 
   List<String> categories(String base) {
+    return categories(p, base);
+  }
+
+  List<String> categories(SharedPreferences prefs, String base) {
     try {
       JSONArray shared = new JSONArray(base);
       List<String> values = new ArrayList<>();
@@ -1485,7 +1800,7 @@ public class Main extends Activity {
 
     return new ArrayList<>(
         Arrays.asList(
-            p.getString("categories", "อาหาร\nเดินทาง\nของใช้\nที่พัก\nสุขภาพ\nช้อปปิ้ง\nอื่น ๆ")
+            prefs.getString("categories", "อาหาร\nเดินทาง\nของใช้\nที่พัก\nสุขภาพ\nช้อปปิ้ง\nอื่น ๆ")
                 .split("\n")));
   }
 
@@ -1960,9 +2275,23 @@ public class Main extends Activity {
       l.addView(previewBox, pLp);
     }
 
-    // === Card 1: Core Details (Description -> Amount -> Destination -> Category -> Date) ===
+    // === Card 1: Core Details (Target Group -> Description -> Amount -> Destination -> Category -> Date) ===
     LinearLayout coreCard = sheetCard(l);
-    String initialDest = r.optString("destination", p.getString("dest:" + r.optString("id"), ""));
+    SharedPreferences[] targetPrefs = {p};
+    String[] targetGroupId = {Groups.activeId(this)};
+    List<Groups.Entry> allGroups = Groups.list(this);
+    FlowLayout targetGroupChips = null;
+    if (slip && allGroups.size() > 1) {
+      TextView grpLbl = line(coreCard, t("บันทึกลง", "Save to"), 12.5f);
+      grpLbl.setTextColor(0xff46534e);
+      grpLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+      targetGroupChips = new FlowLayout(this);
+      targetGroupChips.setPadding(0, dp(2), 0, dp(8));
+      coreCard.addView(targetGroupChips, -1, -2);
+    }
+    FlowLayout targetGroupChipsFinal = targetGroupChips;
+    String initialDest =
+        r.optString("destination", targetPrefs[0].getString("dest:" + r.optString("id"), ""));
     String defaultDesc =
         r.optString(
             "description",
@@ -2026,7 +2355,7 @@ public class Main extends Activity {
     coreCard.addView(destination, dLp);
 
     // Category Chips
-    List<String> choices = categories();
+    List<String> choices = categories(targetPrefs[0]);
     String[] selectedCat = {r.optString("category", "")};
     if (!selectedCat[0].isEmpty() && !choices.contains(selectedCat[0])) choices.add(selectedCat[0]);
     LinearLayout catHdr = row();
@@ -2065,7 +2394,7 @@ public class Main extends Activity {
     Runnable suggest =
         () -> {
           String key = destinationKey(str(destination));
-          String saved = key.isEmpty() ? "" : p.getString("defaultCat:" + key, "");
+          String saved = key.isEmpty() ? "" : targetPrefs[0].getString("defaultCat:" + key, "");
           if (!saved.isEmpty() && choices.contains(saved)) {
             selectedCat[0] = saved;
             catHint.setText(t("✨ จำจากร้านนี้", "✨ Auto-matched"));
@@ -2153,10 +2482,10 @@ public class Main extends Activity {
     segLp.setMargins(0, 0, 0, dp(10));
     splitCard.addView(segWrap, segLp);
 
-    String[] roster = names();
-    List<String> ids = new ArrayList<>(Arrays.asList(roster));
+    String[][] rosterRef = {names(targetPrefs[0])};
+    List<String> ids = new ArrayList<>(Arrays.asList(rosterRef[0]));
     String[] selectedPayer = {
-      ids.contains(r.optString("paid_by")) ? r.optString("paid_by") : member()
+      ids.contains(r.optString("paid_by")) ? r.optString("paid_by") : member(targetPrefs[0])
     };
     Set<String> splitSet = new LinkedHashSet<>();
     if (existing || !r.optString("split").isEmpty()) {
@@ -2271,6 +2600,38 @@ public class Main extends Activity {
 
     refreshForm[0] =
         () -> {
+          if (targetGroupChipsFinal != null) {
+            targetGroupChipsFinal.removeAllViews();
+            for (Groups.Entry ge : allGroups) {
+              boolean act = ge.id.equals(targetGroupId[0]);
+              m3Chip(
+                  targetGroupChipsFinal,
+                  (ge.isLocal ? "👤 " : "👥 ") + ge.name,
+                  act,
+                  () -> {
+                    if (act) return;
+                    targetGroupId[0] = ge.id;
+                    targetPrefs[0] = Groups.prefs(this, ge.id);
+                    List<String> newCats = categories(targetPrefs[0]);
+                    choices.clear();
+                    choices.addAll(newCats);
+                    if (!selectedCat[0].isEmpty() && !choices.contains(selectedCat[0]))
+                      selectedCat[0] = "";
+                    rosterRef[0] = names(targetPrefs[0]);
+                    ids.clear();
+                    ids.addAll(Arrays.asList(rosterRef[0]));
+                    selectedPayer[0] = member(targetPrefs[0]);
+                    splitSet.clear();
+                    splitSet.addAll(ids);
+                    selectedRecv[0] =
+                        ids.size() > 1 && selectedPayer[0].equals(ids.get(0))
+                            ? ids.get(1)
+                            : ids.get(0);
+                    suggest.run();
+                    refreshForm[0].run();
+                  });
+            }
+          }
           for (int i = 0; i < 3; i++) {
             boolean act = i == typeIdx[0];
             style(segBtns[i], act ? 0xff006b5b : 0x00000000, 18, 0);
@@ -2453,8 +2814,9 @@ public class Main extends Activity {
       SharedPreferences prefs = p;
       SharedPreferences.OnSharedPreferenceChangeListener listener =
           (source, key) -> {
-            if (!"groupCategories".equals(key) || !dlg.isShowing()) return;
-            List<String> updated = categories();
+            if (!"groupCategories".equals(key) || !dlg.isShowing() || targetPrefs[0] != prefs)
+              return;
+            List<String> updated = categories(prefs);
             if (!selectedCat[0].isEmpty() && !updated.contains(selectedCat[0]))
               updated.add(selectedCat[0]);
             if (!choices.equals(updated)) {
@@ -2485,7 +2847,8 @@ public class Main extends Activity {
                 || str(note).length() > 2000) throw new Exception();
             String id = r.optString("id", UUID.randomUUID().toString());
             boolean repay = typeIdx[0] == 1;
-            if (!Arrays.equals(roster, names())) {
+            SharedPreferences dst = targetPrefs[0];
+            if (!Arrays.equals(rosterRef[0], names(dst))) {
               toast(
                   t(
                       "รายชื่อเปลี่ยน กรุณาเปิดรายการใหม่",
@@ -2507,6 +2870,11 @@ public class Main extends Activity {
                 toast(t("เลือกคนหารอย่างน้อย 1 คน", "Select at least 1 person to split with"));
                 return;
               }
+            }
+            if (slip && slips.getString(r.optString("photo"), "").isEmpty()) {
+              toast(t("สลิปนี้จัดการแล้ว", "This slip was already processed"));
+              dlg.dismiss();
+              return;
             }
             String methodVal = selfTransfer ? "โอนเงิน" : selectedMethod[0];
             JSONObject j =
@@ -2530,15 +2898,8 @@ public class Main extends Activity {
                     .put("status", cancel.isChecked() ? "void" : "active")
                     .put("version", r.optString("version"))
                     .put("change", UUID.randomUUID().toString());
-            SharedPreferences.Editor e = p.edit().putString("out-" + id, j.toString());
-            if (slip && p.getString(r.optString("photo"), "").isEmpty()) {
-              toast(t("สลิปนี้จัดการแล้ว", "This slip was already processed"));
-              dlg.dismiss();
-              return;
-            }
-            if (slip)
-              e.putString(r.optString("photo"), "")
-                  .putString("receipt-" + id, r.optString("photo"));
+            SharedPreferences.Editor e = dst.edit().putString("out-" + id, j.toString());
+            if (slip) e.putString("receipt-" + id, r.optString("photo"));
             String destKey = destinationKey(str(destination));
             e.putString("dest:" + id, str(destination));
             if (!destKey.isEmpty() && !cancel.isChecked() && !repay && !selfTransfer) {
@@ -2547,6 +2908,14 @@ public class Main extends Activity {
               else e.putString("defaultCat:" + destKey, category);
             }
             if (!e.commit()) throw new IOException();
+            if (slip && !slips.edit().putString(r.optString("photo"), "").commit())
+              throw new IOException();
+            if (!targetGroupId[0].equals(Groups.activeId(this))) {
+              Groups.setActive(this, targetGroupId[0]);
+              p = dst;
+              status = "";
+              entryLimit = 100;
+            }
             dlg.dismiss();
             render();
             sync();

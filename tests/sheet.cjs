@@ -94,3 +94,85 @@ console.log('Owner and member converge after simultaneous additions in either or
 parent.getEditors=()=>[];
 assert.throws(()=>ctx.handle(memberRequest));
 console.log('Shared categories, stale edits, access and validation passed');
+
+// Personal Hub: multi-group, Drive folder listing, and period rollover with carry-forward
+const transfers=ctx.computeTransfers([
+ {type:'expense',status:'active',amount:'300.00',paid_by:'ปาล์ม',split:'ปาล์ม,เมย์'},
+ {type:'expense',status:'active',amount:'100.00',paid_by:'เมย์',split:'เมย์,ฝน'},
+ {type:'transfer',status:'active',amount:'500.00',paid_by:'ปาล์ม',split:'ปาล์ม'}
+],['ปาล์ม','เมย์','ฝน']);
+assert.equal(JSON.stringify(transfers),JSON.stringify([{from:'เมย์',to:'ปาล์ม',amount:'100.00'},{from:'ฝน',to:'ปาล์ม',amount:'50.00'}]));
+ctx.Session={getEffectiveUser:()=>({getEmail:()=>'owner@gmail.com'})};
+let movedTo=[],createdSheets={};
+ctx.DriveApp={
+ getRootFolder:()=>({getFolders:()=>{let i=0,arr=[{getId:()=>'f1',getName:()=>'JotGun'}];return{hasNext:()=>i<arr.length,next:()=>arr[i++]}}}),
+ getFileById:id=>({setShareableByEditors(){},moveTo:f=>movedTo.push([id,f.getId()])}),
+ getFolderById:id=>({getId:()=>id})
+};
+function makeFakeSheet(id,name){
+ let header=[];
+ const dataRows=[];
+ const t={
+  _name:'Transactions',
+  setName(n){this._name=n},
+  setFrozenRows(){},
+  getMaxRows:()=>2501,
+  insertRowsAfter(){},
+  getLastRow:()=>dataRows.length+1,
+  getParent:()=>s,
+  getRange:(r,c,numR)=>({
+   getValues:()=>r===1?[header.slice()]:dataRows.map(x=>x.slice()),
+   setValues:vals=>{if(r===1)header=vals[0].slice();else vals.forEach((v,idx)=>dataRows[r-2+idx]=v)},
+   setValue:v=>{if(r>1)dataRows[r-2][c-1]=v},
+   setNumberFormat(){},
+   setDataValidation(){},
+   clearDataValidations(){}
+  })
+ };
+ const s={
+  _id:id,_name:name,_editors:[],
+  getId:()=>s._id,
+  getUrl:()=>'https://docs.google.com/spreadsheets/d/'+s._id,
+  getSpreadsheetTimeZone:()=>'Asia/Bangkok',
+  rename:n=>{s._name=n},
+  addEditor:e=>s._editors.push({getEmail:()=>e}),
+  getEditors:()=>s._editors,
+  getSheets:()=>[t],
+  getSheetByName:n=>n==='Transactions'?t:null,
+  insertSheet:()=>({getRange:()=>({setValues(){},setFormula(){}})})
+ };
+ createdSheets[id]=s;
+ return s;
+}
+let sheetSeq=1;
+ctx.SpreadsheetApp={
+ create:name=>makeFakeSheet('hub-ss-'+(sheetSeq++),name),
+ openById:id=>createdSheets[id],
+ newDataValidation:()=>({requireValueInList:()=>({setAllowInvalid:()=>({build:()=>({})})})})
+};
+ctx.Utilities.formatDate=()=>'2026-12-26';
+ctx.setupHub();
+const hubCode=sent.at(-1)[2].match(/hub=([a-f0-9-]+)/)[1];
+const hubAuth=ctx.handle({schema:4,action:'hubJoin',code:hubCode});
+assert.ok(hubAuth.ok&&hubAuth.hubToken);
+const foldersRes=ctx.handle({schema:4,action:'folders',token:hubAuth.hubToken});
+assert.equal(foldersRes.folders.length,2);
+const created=ctx.handle({schema:4,action:'createGroup',token:hubAuth.hubToken,groupName:'ทริปญี่ปุ่น',ownerName:'ปาล์ม',folderId:'f1'});
+assert.ok(created.ok&&created.group.id&&created.group.sheetId);
+assert.equal(movedTo[0][1],'f1');
+const gId=created.group.id,gTok=created.group.token,gSheet=created.group.sheetId;
+assert.ok(ctx.handle({schema:4,action:'invite',group:gId,id:gSheet,token:gTok,name:'เมย์',email:'may@gmail.com'}).ok);
+const invCode=sent.at(-1)[2].match(/join=([a-f0-9-]+)/)[1];
+const joined=ctx.handle({schema:4,action:'join',code:invCode});
+assert.equal(joined.group,gId);
+assert.equal(joined.groupName,'ทริปญี่ปุ่น');
+assert.ok(ctx.handle({schema:4,action:'save',group:gId,id:gSheet,token:gTok,base:'',record:{id:'trip-00001',date:'2026-12-26',type:'expense',description:'ราเม็ง',amount:'400.00',paid_by:'ปาล์ม',split:'ปาล์ม,เมย์',category:'อาหาร',note:'',status:'active',payment_method:'เงินสด',bank:'',source:'App'}}).ok);
+const rolled=ctx.handle({schema:4,action:'rollover',group:gId,id:gSheet,token:gTok,newName:'ทริปญี่ปุ่น 2027',carryForward:true});
+assert.ok(rolled.ok&&rolled.sheetId!==gSheet&&rolled.carried===1&&rolled.archives.length===1);
+const memberAfter=ctx.handle({schema:4,action:'list',group:gId,token:joined.token,supportsTransfer:true});
+assert.equal(memberAfter.id,rolled.sheetId);
+assert.equal(memberAfter.records.length,1);
+assert.equal(memberAfter.records[0].amount,'200.00');
+assert.equal(memberAfter.archives.length,1);
+console.log('Personal Hub multi-group, folder picker, and rollover carry-forward passed');
+

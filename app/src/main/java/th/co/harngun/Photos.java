@@ -278,7 +278,8 @@ class Photos {
       }
     }
     boolean useAi = Gemini.isEnabled(c);
-    List<String> cats = useAi ? currentCategories(p) : Collections.emptyList();
+    List<String> cats =
+        useAi ? currentCategories(Groups.prefs(c, Groups.activeId(c))) : Collections.emptyList();
     if (images.isEmpty()) {
       int upgraded = (picked == null && useAi) ? upgradePendingWithAi(c, p, cats) : 0;
       if (upgraded > 0)
