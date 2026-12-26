@@ -378,7 +378,7 @@ function handle(q){
  const t=groupObj?sheetById(groupObj.sheetId):sheet(),ss=t.getParent(),id=ss.getId(),owner=user===list[0];
  if(!owner)check(ss.getEditors().some(x=>x.getEmail().toLowerCase()===user.email),'ไม่มีสิทธิ์แก้ไข');
  const categoryKey='CATEGORIES_'+id;
- const maxRows=groupObj?MAX_ROWS:500;
+ const maxRows=groupObj?MAX_ROWS:Number(p.getProperty('LEGACY_MAX_ROWS')||500);
  if(q.action==='list'){
   const data=read(t,list.map(x=>x.name));
   return {ok:true,id,owner,group:groupObj?groupObj.id:'',groupName:groupObj?groupObj.name:'',archives:groupObj?(groupObj.archives||[]):[],maxRows,rowCount:data.list.length,categories:JSON.parse(p.getProperty(categoryKey)||'[]'),member:user.name,names:data.names,records:q.supportsTransfer?data.list:data.list.filter(r=>r.type!=='transfer'),bad:data.bad}
@@ -446,3 +446,34 @@ function upgradeTransfer(){
     .requireValueInList(choices.type,true).setAllowInvalid(false).build());
  })
 }
+
+// Run once on an existing legacy 500-row sheet to expand Transactions, Calc, and Summary to 2,500 rows.
+function upgradeTo2500(){
+ locked(()=>{
+  const p=props(),t=sheet(),ss=t.getParent(),endRow=MAX_ROWS+1;
+  if(t.getMaxRows()<endRow)t.insertRowsAfter(t.getMaxRows(),endRow-t.getMaxRows());
+  t.getRange(2,2,MAX_ROWS,1).setNumberFormat('@');
+  const calc=ss.getSheetByName('Calc');
+  if(calc&&calc.getMaxRows()>=501){
+   if(calc.getMaxRows()<endRow)calc.insertRowsAfter(calc.getMaxRows(),endRow-calc.getMaxRows());
+   const base=calc.getRange('A501:N501').getFormulas()[0];
+   if(base.some(Boolean)){
+    const rows=[];
+    for(let r=502;r<=endRow;r++)rows.push(base.map(f=>f?f.replace(/([A-Z])501\b/g,'$1'+r):''));
+    calc.getRange(502,1,rows.length,14).setFormulas(rows);
+   }
+  }
+  const sum=ss.getSheetByName('Summary');
+  if(sum){
+   const rg=sum.getRange('A1:D15'),fs=rg.getFormulas();
+   for(let r=0;r<fs.length;r++){
+    for(let c=0;c<fs[r].length;c++){
+     if(fs[r][c]&&/501\b/.test(fs[r][c]))sum.getRange(r+1,c+1).setFormula(fs[r][c].replace(/([A-Z])501\b/g,'$1'+endRow));
+    }
+   }
+  }
+  if(members().length)showMembers(ss,members(),MAX_ROWS);
+  p.setProperty('LEGACY_MAX_ROWS',String(MAX_ROWS));
+ })
+}
+

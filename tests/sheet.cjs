@@ -176,3 +176,46 @@ assert.equal(memberAfter.records[0].amount,'200.00');
 assert.equal(memberAfter.archives.length,1);
 console.log('Personal Hub multi-group, folder picker, and rollover carry-forward passed');
 
+// Legacy sheet upgradeTo2500() test
+let legacyMax=501,calcMax=501,calcWritten=null,sumUpdated={};
+const legacyTx={
+ getParent:()=>legacyBook,
+ getMaxRows:()=>legacyMax,
+ insertRowsAfter:(_,n)=>{legacyMax+=n},
+ getRange:()=>({setNumberFormat(){},setDataValidation(){}})
+};
+const legacyCalc={
+ getMaxRows:()=>calcMax,
+ insertRowsAfter:(_,n)=>{calcMax+=n},
+ getRange:(r,c,h,w)=>typeof r==='string'
+  ?{getFormulas:()=>[['=IF(Transactions!C501="transfer",0,COUNTIF(Members!A2:A6,Transactions!F501))','=IF(A501="OK",Transactions!E501,0)',...Array(12).fill('=N501')]]}
+  :{setFormulas:rows=>{calcWritten={r,h,rows}}}
+};
+const legacySum={
+ getRange:(r,c)=>typeof r==='string'
+  ?{getFormulas:()=>[['','=SUM(Calc!B2:B501)','',''],['=IF(Members!A2="","—",Members!A2)','=SUMIF(Transactions!F2:F501,A5,Calc!B2:B501)','','=ROUND(SUM(Calc!H2:H501),2)']]}
+  :{setFormula:f=>{sumUpdated[r+','+c]=f}}
+};
+const legacyBook={
+ getId:()=>'legacy-ss',
+ getSheetByName:n=>n==='Transactions'?legacyTx:n==='Calc'?legacyCalc:n==='Summary'?legacySum:n==='Members'?{getRange:()=>({setValues(){}})}:null
+};
+createdSheets['legacy-ss']=legacyBook;
+ctx.LockService={getScriptLock:()=>({waitLock(){},releaseLock(){}})};
+ctx.SpreadsheetApp.flush=()=>{};
+ctx.sheet=()=>legacyTx;
+ctx.props().setProperty('SPREADSHEET_ID','legacy-ss');
+ctx.upgradeTo2500();
+assert.equal(legacyMax,2501);
+assert.equal(calcMax,2501);
+assert.equal(calcWritten.r,502);
+assert.equal(calcWritten.h,2000);
+assert.equal(calcWritten.rows[0][0],'=IF(Transactions!C502="transfer",0,COUNTIF(Members!A2:A6,Transactions!F502))');
+assert.equal(calcWritten.rows[1999][0],'=IF(Transactions!C2501="transfer",0,COUNTIF(Members!A2:A6,Transactions!F2501))');
+assert.equal(sumUpdated['1,2'],'=SUM(Calc!B2:B2501)');
+assert.equal(sumUpdated['2,2'],'=SUMIF(Transactions!F2:F2501,A5,Calc!B2:B2501)');
+assert.equal(sumUpdated['2,4'],'=ROUND(SUM(Calc!H2:H2501),2)');
+assert.equal(ctx.props().getProperty('LEGACY_MAX_ROWS'),'2500');
+console.log('Legacy upgradeTo2500() expansion passed');
+
+
