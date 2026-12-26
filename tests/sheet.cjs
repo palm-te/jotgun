@@ -176,7 +176,7 @@ assert.equal(memberAfter.records[0].amount,'200.00');
 assert.equal(memberAfter.archives.length,1);
 console.log('Personal Hub multi-group, folder picker, and rollover carry-forward passed');
 
-// Legacy sheet upgradeTo2500() test
+// Legacy sheet upgradeTo5000() test
 let legacyMax=501,calcMax=501,calcWritten=null,sumUpdated={};
 const legacyTx={
  getParent:()=>legacyBook,
@@ -205,17 +205,17 @@ ctx.LockService={getScriptLock:()=>({waitLock(){},releaseLock(){}})};
 ctx.SpreadsheetApp.flush=()=>{};
 ctx.sheet=()=>legacyTx;
 ctx.props().setProperty('SPREADSHEET_ID','legacy-ss');
-ctx.upgradeTo2500();
-assert.equal(legacyMax,2501);
-assert.equal(calcMax,2501);
+ctx.upgradeTo5000();
+assert.equal(legacyMax,5001);
+assert.equal(calcMax,5001);
 assert.equal(calcWritten.r,502);
-assert.equal(calcWritten.h,2000);
+assert.equal(calcWritten.h,4500);
 assert.equal(calcWritten.rows[0][0],'=IF(Transactions!C502="transfer",0,COUNTIF(Members!A2:A6,Transactions!F502))');
-assert.equal(calcWritten.rows[1999][0],'=IF(Transactions!C2501="transfer",0,COUNTIF(Members!A2:A6,Transactions!F2501))');
-assert.equal(sumUpdated['1,2'],'=SUM(Calc!B2:B2501)');
-assert.equal(sumUpdated['2,2'],'=SUMIF(Transactions!F2:F2501,A5,Calc!B2:B2501)');
-assert.equal(sumUpdated['2,4'],'=ROUND(SUM(Calc!H2:H2501),2)');
-assert.equal(ctx.props().getProperty('LEGACY_MAX_ROWS'),'2500');
-console.log('Legacy upgradeTo2500() expansion passed');
+assert.equal(calcWritten.rows[4499][0],'=IF(Transactions!C5001="transfer",0,COUNTIF(Members!A2:A6,Transactions!F5001))');
+assert.equal(sumUpdated['1,2'],'=SUM(Calc!B2:B5001)');
+assert.equal(sumUpdated['2,2'],'=SUMIF(Transactions!F2:F5001,A5,Calc!B2:B5001)');
+assert.equal(sumUpdated['2,4'],'=ROUND(SUM(Calc!H2:H5001),2)');
+assert.equal(ctx.props().getProperty('LEGACY_MAX_ROWS'),'5000');
+console.log('Legacy upgradeTo5000() expansion passed');
 
 

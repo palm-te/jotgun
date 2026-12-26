@@ -1,7 +1,7 @@
 // Standalone or Personal Hub Apps Script, owner-only script project.
 const keys='id date type description amount paid_by split category note status updated_at payment_method bank source'.split(' ');
 const choices={type:['expense','settlement','transfer'],status:['active','void'],payment_method:['เงินสด','โอนเงิน','บัตรเครดิต','บัตรเดบิต','กระเป๋าเงินดิจิทัล','อื่น ๆ'],bank:['KBank','SCB','KTB','BBL','BAY','ttb','GSB','BAAC','UOB','CIMB Thai','KKP','อื่น ๆ'],source:['Slip','App','Sheet']};
-const MAX_ROWS=2500;
+const MAX_ROWS=5000;
 function check(v,msg){if(!v)throw Error(msg)}
 function locked(fn){
  const lock=LockService.getScriptLock();lock.waitLock(20000);
@@ -447,8 +447,8 @@ function upgradeTransfer(){
  })
 }
 
-// Run once on an existing legacy 500-row sheet to expand Transactions, Calc, and Summary to 2,500 rows.
-function upgradeTo2500(){
+// Run once on an existing legacy sheet (500 or 2,500 rows) to expand Transactions, Calc, and Summary to 5,000 rows.
+function upgradeTo5000(){
  locked(()=>{
   const p=props(),t=sheet(),ss=t.getParent(),endRow=MAX_ROWS+1;
   if(t.getMaxRows()<endRow)t.insertRowsAfter(t.getMaxRows(),endRow-t.getMaxRows());
@@ -468,7 +468,7 @@ function upgradeTo2500(){
    const rg=sum.getRange('A1:D15'),fs=rg.getFormulas();
    for(let r=0;r<fs.length;r++){
     for(let c=0;c<fs[r].length;c++){
-     if(fs[r][c]&&/501\b/.test(fs[r][c]))sum.getRange(r+1,c+1).setFormula(fs[r][c].replace(/([A-Z])501\b/g,'$1'+endRow));
+     if(fs[r][c]&&/(501|2501)\b/.test(fs[r][c]))sum.getRange(r+1,c+1).setFormula(fs[r][c].replace(/([A-Z])(501|2501)\b/g,'$1'+endRow));
     }
    }
   }

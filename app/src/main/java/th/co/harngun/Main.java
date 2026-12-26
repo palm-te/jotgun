@@ -447,8 +447,8 @@ public class Main extends Activity {
     muted(
         l,
         t(
-            "ระบบจะเก็บชีตเดิมเป็น Archive ในโฟลเดอร์เดิม สร้างไฟล์ Google Sheets ใหม่ (รองรับ 2,500 รายการ) แชร์ให้สมาชิกเดิมครบทุกคน และสลับชีตให้แอปของทุกคนอัตโนมัติ",
-            "Archives the current sheet in the same folder, creates a fresh 2,500-row sheet shared with all members, and auto-switches everyone's app."),
+            "ระบบจะเก็บชีตเดิมเป็น Archive ในโฟลเดอร์เดิม สร้างไฟล์ Google Sheets ใหม่ (รองรับ 5,000 รายการ) แชร์ให้สมาชิกเดิมครบทุกคน และสลับชีตให้แอปของทุกคนอัตโนมัติ",
+            "Archives the current sheet in the same folder, creates a fresh 5,000-row sheet shared with all members, and auto-switches everyone's app."),
         13);
     String curName = Groups.active(this).name;
     EditText nextName = field(l, t("ชื่อชีตใหม่", "New sheet name"), curName);
