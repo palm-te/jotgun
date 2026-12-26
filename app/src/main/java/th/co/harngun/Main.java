@@ -823,6 +823,20 @@ public class Main extends Activity {
           pending++;
         }
       }
+      inbox.sort(
+          (a, b) -> {
+            int cmp = b.optString("date").compareTo(a.optString("date"));
+            if (cmp != 0) return cmp;
+            long ta =
+                a.optLong(
+                    "ts",
+                    new File(getFilesDir(), a.optString("photo") + ".jpg").lastModified() / 1000);
+            long tb =
+                b.optLong(
+                    "ts",
+                    new File(getFilesDir(), b.optString("photo") + ".jpg").lastModified() / 1000);
+            return Long.compare(tb, ta);
+          });
       lastInboxCount = inbox.size();
       updateNavLabels();
       List<JSONObject> rows = new ArrayList<>(all.values());

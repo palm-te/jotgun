@@ -327,13 +327,23 @@ class Photos {
                 try (OutputStream out = new FileOutputStream(f)) {
                   if (!b.compress(Bitmap.CompressFormat.JPEG, 92, out)) throw new IOException();
                 }
+                long ts = System.currentTimeMillis() / 1000;
+                String frag = key.getFragment();
+                if (frag != null && frag.contains("-")) {
+                  try {
+                    long m = Long.parseLong(frag.substring(0, frag.indexOf('-')));
+                    if (m > 0) ts = m;
+                  } catch (Exception ignored) {
+                  }
+                }
                 JSONObject j =
                     new JSONObject()
                         .put("photo", id)
                         .put("bank", bank)
                         .put("date", day)
                         .put("destination", dest)
-                        .put("amount", amt);
+                        .put("amount", amt)
+                        .put("ts", ts);
                 if (!desc.isEmpty()) j.put("description", desc);
                 if (!cat.isEmpty()) j.put("category", cat);
                 if (aiUsed) j.put("ai", true);
