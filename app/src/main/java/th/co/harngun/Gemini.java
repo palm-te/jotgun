@@ -144,16 +144,17 @@ class Gemini {
             + "- items: array of objects, each with:\n"
             + "  - date: Transaction Date (NOT posting date) in Gregorian YYYY-MM-DD (convert Buddhist Era years by subtracting 543)\n"
             + "  - description: clean merchant name or transaction description\n"
+            + "  - raw_amount: exact amount text as printed in the statement including any minus sign, space, parentheses, or CR (e.g. \"- 550.00\", \"- 200.00\", \"550.00 CR\", \"(550.00)\", \"799.00\")\n"
             + "  - amount: positive decimal string with 2 decimals like \"165.00\"\n"
-            + "  - is_credit: boolean (true for refunds, cashback, reversal, conversion credit, or CR/negative amounts)\n"
-            + "  - is_payment: boolean (true for credit card bill payment received / direct debit / auto pay)\n"
+            + "  - is_credit: boolean — MUST be true if the printed amount has ANY minus sign (including spaced minus like \"- 200.00\" or \"- 550.00\" on KTC statements, trailing \"-\", or Unicode \"−\"), parentheses \"(550.00)\", \"CR\", or is a refund/cashback/reversal/payment\n"
+            + "  - is_payment: boolean (true for credit card bill payment received / Payment-KTB / direct debit / auto pay)\n"
             + "  - installment_current: integer (e.g. 1 for 01/10, 0 if not an installment)\n"
             + "  - installment_total: integer (e.g. 10 for 01/10, 0 if not an installment)\n"
             + "  - category: pick best match from ["
             + catList
             + "] or \"\"\n"
-            + "Rules: Include every actual cardholder transaction row (including negative/CR conversions and installment rows). "
-            + "Exclude previous balance, total balance, minimum payment, credit limit, reward points, and headers. "
+            + "Rules: Include every actual cardholder transaction row (including negative/CR conversions, refunds, and installment rows). "
+            + "Exclude previous balance (ยอดเรียกเก็บรอบที่แล้ว), total balance (สรุปยอดรอบนี้), minimum payment, credit limit, reward points, and headers. "
             + "CRITICAL: Thai credit card statements contain a mandatory 'Example of Interest Calculation' / 'ตัวอย่างการคำนวณดอกเบี้ย' / 'ตัวอย่างใบแจ้งยอด' / 'Methods of Payment' section or page with fake sample rows (such as CASH ADVANCE - ATM 4,000.00, RIVERSIDE HOTEL 5,000.00, INTEREST CHARGE). NEVER extract ANY rows from interest calculation examples, sample statements, or payment instruction sections.";
 
     JSONArray parts = new JSONArray().put(new JSONObject().put("text", prompt));
@@ -201,15 +202,25 @@ class Gemini {
     String issuer = raw.optString("issuer", "").trim();
     if (issuer.isEmpty()) issuer = Statements.detectCardIssuer(extractedText, fileName);
     String bank = Statements.issuerToBank(issuer);
+    // Cross-check against deterministic offline PDF text parse so spaced minus signs (e.g. KTC "- 550.00") are NEVER missed.
+    List<Statements.Item> offlineRef =
+        extractedText != null && !extractedText.isEmpty()
+            ? Statements.parseOfflineText(extractedText, fileName, LocalDate.now().getYear())
+            : Collections.emptyList();
+    boolean[] offlineUsed = new boolean[offlineRef.size()];
+
     List<Statements.Item> items = new ArrayList<>();
     JSONArray arr = raw.optJSONArray("items");
     if (arr != null) {
       for (int i = 0; i < arr.length(); i++) {
         JSONObject o = arr.optJSONObject(i);
         if (o == null) continue;
-        String rawAmt = o.optString("amount", "").replaceAll("[^0-9.,-]", "").trim();
-        boolean neg = rawAmt.startsWith("-");
-        rawAmt = rawAmt.replace("-", "");
+        String rawPrinted = o.optString("raw_amount", "");
+        String origAmt = o.optString("amount", "");
+        boolean neg =
+            Statements.looksNegativeRawAmount(rawPrinted)
+                || Statements.looksNegativeRawAmount(origAmt);
+        String rawAmt = origAmt.replaceAll("[^0-9.,]", "").trim();
         long cents = 0;
         if (!rawAmt.isEmpty()) {
           try {
@@ -230,7 +241,7 @@ class Gemini {
         }
         if (date.isEmpty()) date = LocalDate.now().toString();
         String desc = o.optString("description", "").trim();
-        if (desc.isEmpty()) continue;
+        if (desc.isEmpty() || Statements.isSummaryNoise(desc)) continue;
         if (desc.length() > 160) desc = desc.substring(0, 160).trim();
         String cat = "";
         String rawCat = o.optString("category", "").trim();
@@ -244,6 +255,17 @@ class Gemini {
         }
         boolean isCredit = o.optBoolean("is_credit", false) || neg;
         boolean isPayment = o.optBoolean("is_payment", false) || Statements.isPaymentLine(desc);
+        // Deterministic PDF-text cross-verification for credit/payment sign!
+        for (int j = 0; j < offlineRef.size(); j++) {
+          if (offlineUsed[j]) continue;
+          Statements.Item ref = offlineRef.get(j);
+          if (ref.cents == cents && ref.date.equals(date)) {
+            if (ref.isCredit) isCredit = true;
+            if (ref.isPayment) isPayment = true;
+            offlineUsed[j] = true;
+            break;
+          }
+        }
         int instCur = o.optInt("installment_current", 0);
         int instTotal = o.optInt("installment_total", 0);
         if (instCur < 0 || instTotal < 2 || instCur > instTotal || instTotal > 60) {

@@ -485,17 +485,20 @@ public class Rules {
           Pattern.CASE_INSENSITIVE);
 
   static boolean isInterestExamplePage(String text) {
-    return text != null && !text.isEmpty() && INTEREST_EXAMPLE_MARKER.matcher(text).find();
+    if (text == null || text.isEmpty()) return false;
+    // Ignore short QR scan callouts like "สแกนดูตัวอย่างวิธีการคำนวณดอกเบี้ย" if that's the only match.
+    String cleaned = text.replaceAll("สแกนดูตัวอย่าง[^\n]*", "");
+    return INTEREST_EXAMPLE_MARKER.matcher(cleaned).find();
   }
 
   private static final Pattern SUMMARY_NOISE =
       Pattern.compile(
-          "(?:previous\\s*balance|new\\s*balance|total\\s*(?:balance|due|amount|payment|spending|purchases|charges|credit)|minimum\\s*(?:payment|due)|credit\\s*limit|available\\s*credit|statement\\s*date|payment\\s*due|reward\\s*points?|point\\s*balance|sub\\s*-?\\s*total|ยอดยกมา|ยอดค้างชำระ|ยอดชำระขั้นต่ำ|ยอดรวมทั้งสิ้น|รวมยอด|วงเงินบัตร|วงเงินคงเหลือ|คะแนนสะสม|วันสรุปยอด|วันครบกำหนด)",
+          "(?:previous\\s*balance|new\\s*balance|total\\s*(?:balance|due|amount|payment|spending|purchases|charges|credit)|minimum\\s*(?:payment|due)|credit\\s*limit|available\\s*credit|statement\\s*date|payment\\s*due|reward\\s*points?|point\\s*balance|sub\\s*-?\\s*total|ยอดยกมา|ยอดเรียกเก็บรอบที่แล้ว|สรุปยอดรอบนี้|ยอดค้างชำระ|ยอดชำระขั้นต่ำ|ยอดรวมทั้งสิ้น|รวมยอด|วงเงินบัตร|วงเงินคงเหลือ|คะแนนสะสม|วันสรุปยอด|วันครบกำหนด)",
           Pattern.CASE_INSENSITIVE);
 
   private static final Pattern PAYMENT_LINE =
       Pattern.compile(
-          "(?:payment\\s*received|payment\\s*-?\\s*thank|direct\\s*debit|auto\\s*pay(?:ment)?|kplus\\s*payment|k-?bank\\s*payment|ktc\\s*payment|bill\\s*payment\\s*received|online\\s*payment\\s*thank|ชำระ(?:เงิน|ค่าบัตร|ยอด)|หักบัญชีอัตโนมัติ|รับชำระ)",
+          "(?:^payment\\b|payment\\s*received|payment\\s*-\\s*(?:thank|ktb|kbank|ttb|scb|bbl|bay|krungsri|promptpay|internet|mobile|online|app|bank|counter)|direct\\s*debit|auto\\s*pay(?:ment)?|kplus\\s*payment|k-?bank\\s*payment|ktc\\s*payment|bill\\s*payment\\s*received|online\\s*payment\\s*thank|ชำระ(?:เงิน|ค่าบัตร|ยอด)|หักบัญชีอัตโนมัติ|รับชำระ)",
           Pattern.CASE_INSENSITIVE);
 
   private static final Pattern CONVERT_REVERSAL =
@@ -523,7 +526,20 @@ public class Rules {
           Pattern.CASE_INSENSITIVE);
 
   private static final Pattern TRAILING_AMT =
-      Pattern.compile("([-+]?\\d{1,3}(?:,\\d{3})*\\.\\d{2}|[-+]?\\d+\\.\\d{2})\\s*(CR|-)?\\s*$");
+      Pattern.compile(
+          "(?:^|\\s)(?:(CR)\\s*)?(?:(\\()\\s*|([-+\\u2212\\u2013])\\s*)?(\\d{1,3}(?:,\\d{3})*\\.\\d{2}|\\d+\\.\\d{2})(?:\\s*(\\))|\\s*(CR|[-\\u2212\\u2013]))?\\s*$",
+          Pattern.CASE_INSENSITIVE);
+
+  static boolean looksNegativeRawAmount(String raw) {
+    if (raw == null) return false;
+    String s = raw.trim();
+    if (s.isEmpty()) return false;
+    return s.contains("-")
+        || s.contains("\u2212")
+        || s.contains("\u2013")
+        || (s.startsWith("(") && s.endsWith(")"))
+        || s.toUpperCase(Locale.ROOT).contains("CR");
+  }
 
   static String detectCardIssuer(String text, String fileName) {
     String src = ((fileName == null ? "" : fileName) + "\n" + (text == null ? "" : text));
@@ -735,7 +751,7 @@ public class Rules {
     String[] lines = rawText.replace("\r", "").split("\n");
     for (int i = 0; i < lines.length; i++) {
       String line = lines[i].trim().replaceAll("\\s+", " ");
-      if (INTEREST_EXAMPLE_MARKER.matcher(line).find()) break;
+      if (!line.contains("สแกน") && INTEREST_EXAMPLE_MARKER.matcher(line).find()) break;
       if (line.length() < 8) continue;
       String[] firstDate = extractLeadingDate(line, stmtYear);
       if (firstDate == null) continue;
@@ -767,10 +783,18 @@ public class Rules {
           continue;
         }
       }
-      String rawNum = am.group(1);
-      String suffix = am.group(2);
-      boolean isCredit = rawNum.startsWith("-") || "CR".equalsIgnoreCase(suffix) || "-".equals(suffix);
-      String cleanNum = rawNum.replace("+", "").replace("-", "").replace(",", "");
+      String leadCr = am.group(1);
+      String openParen = am.group(2);
+      String leadSign = am.group(3);
+      String rawNum = am.group(4);
+      String closeParen = am.group(5);
+      String trailSuffix = am.group(6);
+      boolean isCredit =
+          leadCr != null
+              || (openParen != null && closeParen != null)
+              || ("-".equals(leadSign) || "\u2212".equals(leadSign) || "\u2013".equals(leadSign))
+              || trailSuffix != null;
+      String cleanNum = rawNum.replace(",", "");
       long cents;
       try {
         cents = new BigDecimal(cleanNum).movePointRight(2).longValueExact();
