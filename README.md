@@ -10,8 +10,6 @@ Android 9+ สำหรับ ARM64 และ x86_64 รุ่นทดลอง
 
 ### ตั้งค่า Personal Hub (4 ขั้นตอน ทำครั้งเดียวจบ)
 
-ไม่ต้องสร้างไฟล์ Google Sheets เอง ไม่ต้องอัปโหลด `.xlsx` และ **ไม่ต้องตั้งค่า `SPREADSHEET_ID` หรือ `OWNER_NAME`** ใน Script Properties แล้ว
-
 1. **สร้างโปรเจกต์ Apps Script**
    - เปิด [script.google.com](https://script.google.com/) ด้วยบัญชี Gmail ของคุณ → กด **New project**
    - ลบโค้ดตัวอย่างเดิมออกทั้งหมด แล้ววางโค้ดจากไฟล์ [`backend/Code.gs`](backend/Code.gs) รุ่นล่าสุด → กด **Save**
