@@ -278,6 +278,39 @@ public class RulesTest {
     eq(1, kbankOnlyReal.size());
     eq("CAFE AMAZON", kbankOnlyReal.get(0).description);
 
+    // KTC statement with spaced minus signs ("- 200.00", "- 550.00"), Payment-KTB, and QR callout
+    String ktcStmt =
+        "KRUNGTHAI CARD PUBLIC COMPANY LIMITED\n"
+            + "สแกนดูตัวอย่างวิธีการคำนวณดอกเบี้ยและค่าธรรมเนียม\n"
+            + "ยอดเรียกเก็บรอบที่แล้ว 750.00\n"
+            + "02/12/26 02/12/26 Payment-KTB Internet - 200.00\n"
+            + "25/11/26 26/11/26 GOOGLE*GOOGLE*ONE 01M 650-2530000 USA - 550.00\n"
+            + "17/12/26 17/12/26 Google MeowJot Auto T 650-2530000 USA 799.00\n"
+            + "สรุปยอดรอบนี้ MR. DEMO 799.00\n";
+    java.util.List<Statements.Item> ktcItems = Statements.parseOfflineText(ktcStmt, "ktc_dec.pdf", 2026);
+    eq(3, ktcItems.size());
+    eq(true, ktcItems.get(0).isCredit);
+    eq(true, ktcItems.get(0).isPayment);
+    eq(20000L, ktcItems.get(0).cents);
+    eq(true, ktcItems.get(1).isCredit);
+    eq(false, ktcItems.get(1).isPayment);
+    eq(55000L, ktcItems.get(1).cents);
+    eq(false, ktcItems.get(2).isCredit);
+    eq(false, ktcItems.get(2).isPayment);
+    eq(79900L, ktcItems.get(2).cents);
+    Statements.ReconcileSummary ktcRec =
+        Statements.reconcile(ktcItems, java.util.Collections.emptyList(), java.util.Collections.emptySet(), java.util.Collections.emptySet());
+    eq(Statements.STATUS_PAYMENT_OR_CREDIT, ktcRec.results.get(0).status);
+    eq(false, ktcRec.results.get(0).selected);
+    eq(Statements.STATUS_PAYMENT_OR_CREDIT, ktcRec.results.get(1).status);
+    eq(false, ktcRec.results.get(1).selected);
+    eq(Statements.STATUS_NEW, ktcRec.results.get(2).status);
+    eq(true, ktcRec.results.get(2).selected);
+    eq(true, Statements.looksNegativeRawAmount("- 550.00"));
+    eq(true, Statements.looksNegativeRawAmount("(550.00)"));
+    eq(true, Statements.looksNegativeRawAmount("550.00 CR"));
+    eq(false, Statements.looksNegativeRawAmount("799.00"));
+
     System.out.println(count + " passed");
   }
 }
