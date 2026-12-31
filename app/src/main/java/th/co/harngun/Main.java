@@ -3568,13 +3568,20 @@ public class Main extends Activity {
     Button saveBtn = button(bottomBar, t("บันทึกรายการ", "Save"), () -> {});
     root.addView(bottomBar, -1, -2);
 
-    // State for Target Group, Payer, Split
+    // State for Target Group, Payer, and Per-Item Splits
     List<Groups.Entry> allGroups = Groups.list(this);
     String[] targetGroupId = {initialGroupId};
     SharedPreferences[] targetPrefs = {Groups.prefs(this, targetGroupId[0])};
     List<String> ids = new ArrayList<>(Arrays.asList(names(targetPrefs[0])));
     String[] selectedPayer = {member(targetPrefs[0])};
-    Set<String> splitSet = new LinkedHashSet<>(ids);
+    Map<Statements.MatchResult, Set<String>> itemSplits = new IdentityHashMap<>();
+    Runnable resetItemSplits =
+        () -> {
+          itemSplits.clear();
+          for (Statements.MatchResult mr : summary.results)
+            itemSplits.put(mr, new LinkedHashSet<>(ids));
+        };
+    resetItemSplits.run();
     List<String> groupCats = new ArrayList<>(categories(targetPrefs[0]));
 
     // Config Card
@@ -3587,19 +3594,12 @@ public class Main extends Activity {
       groupChips.setPadding(0, dp(2), 0, dp(8));
       cfgCard.addView(groupChips, -1, -2);
     }
-    TextView payLbl = line(cfgCard, t("คนจ่าย (ค่าเริ่มต้นชุดนี้)", "Default payer"), 12.5f);
+    TextView payLbl = line(cfgCard, t("คนจ่าย (เจ้าของบัตร)", "Paid by (cardholder)"), 12.5f);
     payLbl.setTextColor(0xff46534e);
     payLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
     FlowLayout payerChips = new FlowLayout(this);
-    payerChips.setPadding(0, dp(2), 0, dp(8));
+    payerChips.setPadding(0, dp(2), 0, dp(6));
     cfgCard.addView(payerChips, -1, -2);
-
-    TextView spLbl = line(cfgCard, t("ใครหารบ้าง (ค่าเริ่มต้นชุดนี้)", "Default split"), 12.5f);
-    spLbl.setTextColor(0xff46534e);
-    spLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-    FlowLayout splitChips = new FlowLayout(this);
-    splitChips.setPadding(0, dp(2), 0, dp(6));
-    cfgCard.addView(splitChips, -1, -2);
 
     int newCnt = 0, dupCnt = 0, reviewCnt = 0;
     for (Statements.MatchResult mr : summary.results) {
@@ -3674,8 +3674,7 @@ public class Main extends Activity {
                     ids.clear();
                     ids.addAll(Arrays.asList(names(targetPrefs[0])));
                     selectedPayer[0] = member(targetPrefs[0]);
-                    splitSet.clear();
-                    splitSet.addAll(ids);
+                    resetItemSplits.run();
                     groupCats.clear();
                     groupCats.addAll(categories(targetPrefs[0]));
                     refreshAll[0].run();
@@ -3690,19 +3689,6 @@ public class Main extends Activity {
                 mId.equals(selectedPayer[0]),
                 () -> {
                   selectedPayer[0] = mId;
-                  refreshAll[0].run();
-                });
-          }
-          splitChips.removeAllViews();
-          for (String mId : ids) {
-            boolean act = splitSet.contains(mId);
-            m3Chip(
-                splitChips,
-                mId,
-                act,
-                () -> {
-                  if (act && splitSet.size() > 1) splitSet.remove(mId);
-                  else splitSet.add(mId);
                   refreshAll[0].run();
                 });
           }
@@ -3824,6 +3810,60 @@ public class Main extends Activity {
             }
             card.addView(metaRow, -1, -2);
 
+            // Per-item split selector (independent per transaction)
+            if (ids.size() > 1 && !mr.item.isPayment && !mr.item.isCredit) {
+              Set<String> rowSplit = itemSplits.get(mr);
+              if (rowSplit == null || rowSplit.isEmpty()) {
+                rowSplit = new LinkedHashSet<>(ids);
+                itemSplits.put(mr, rowSplit);
+              }
+              Set<String> rowSplitFinal = rowSplit;
+              LinearLayout spHdr = row();
+              spHdr.setPadding(0, dp(6), 0, dp(2));
+              TextView spRowLbl = new TextView(this);
+              spRowLbl.setText(t("ใครหารบ้าง", "Split with"));
+              spRowLbl.setTextSize(11.5f);
+              spRowLbl.setTextColor(0xff55635d);
+              spRowLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+              spHdr.addView(spRowLbl, new LinearLayout.LayoutParams(0, -2, 1));
+              TextView spShareInfo = new TextView(this);
+              spShareInfo.setTextSize(11.5f);
+              spShareInfo.setTextColor(0xff006b5b);
+              spShareInfo.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+              spHdr.addView(spShareInfo, -2, -2);
+              card.addView(spHdr, -1, -2);
+
+              FlowLayout rowSplitChips = new FlowLayout(this);
+              rowSplitChips.setPadding(0, dp(2), 0, dp(2));
+              card.addView(rowSplitChips, -1, -2);
+
+              Runnable[] drawRowSplit = {null};
+              drawRowSplit[0] =
+                  () -> {
+                    rowSplitChips.removeAllViews();
+                    for (String mId : ids) {
+                      boolean act = rowSplitFinal.contains(mId);
+                      m3Chip(
+                          rowSplitChips,
+                          mId,
+                          act,
+                          () -> {
+                            if (act && rowSplitFinal.size() > 1) rowSplitFinal.remove(mId);
+                            else rowSplitFinal.add(mId);
+                            drawRowSplit[0].run();
+                          });
+                    }
+                    int n = Math.max(1, rowSplitFinal.size());
+                    spShareInfo.setText(
+                        n == 1
+                            ? t("ไม่หาร (จ่ายคนเดียว)", "No split")
+                            : t(
+                                "หาร " + n + " คน • คนละ " + baht(mr.item.cents / n),
+                                "Split " + n + " • " + baht(mr.item.cents / n) + " each"));
+                  };
+              drawRowSplit[0].run();
+            }
+
             String reason = I18n.en ? mr.reasonEn : mr.reasonTh;
             if (!reason.isEmpty()) muted(card, reason, 12);
 
@@ -3907,10 +3947,6 @@ public class Main extends Activity {
           try {
             SharedPreferences dst = targetPrefs[0];
             String paid = selectedPayer[0];
-            String split = "";
-            for (String mId : ids)
-              if (splitSet.contains(mId)) split += (split.isEmpty() ? "" : ",") + mId;
-            if (split.isEmpty()) split = paid;
 
             SharedPreferences.Editor ed = dst.edit();
             Set<String> extraSyncGroups = new LinkedHashSet<>();
@@ -3955,6 +3991,13 @@ public class Main extends Activity {
                 String id = UUID.randomUUID().toString();
                 String bankVal = mr.item.bank;
                 if (!Arrays.asList(banks).contains(bankVal)) bankVal = "อื่น ๆ";
+                Set<String> rowSplit = itemSplits.get(mr);
+                String split = "";
+                if (rowSplit != null) {
+                  for (String mId : ids)
+                    if (rowSplit.contains(mId)) split += (split.isEmpty() ? "" : ",") + mId;
+                }
+                if (split.isEmpty()) split = paid;
                 JSONObject j =
                     new JSONObject()
                         .put("id", id)
