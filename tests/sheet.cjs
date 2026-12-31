@@ -284,5 +284,23 @@ assert.equal(JSON.stringify(memSync2.categories),JSON.stringify(['อาหา�
 assert.equal(memSync2.archives.length,1);
 console.log('Legacy-to-Hub zero-downtime migration and post-migration rollover passed');
 
+// Rename group (both app-only and also-rename-sheet) test
+let renamedSheetTitle='';
+createdSheets[migRoll.sheetId].rename=n=>{renamedSheetTitle=n};
+// Non-owner cannot rename group
+assert.throws(()=>ctx.handle({schema:4,action:'renameGroup',group:migGid,id:migRoll.sheetId,token:'tok-member-legacy',groupName:'ชื่อใหม่',renameSheet:true}),/เฉพาะเจ้าของ/);
+// Owner renames in-app only (renameSheet: false)
+const rn1=ctx.handle({schema:4,action:'renameGroup',group:migGid,id:migRoll.sheetId,token:migRes.group.token,groupName:'ค่าบ้านปาล์ม-กุน',renameSheet:false});
+assert.ok(rn1.ok&&rn1.groupName==='ค่าบ้านปาล์ม-กุน'&&!rn1.renamedSheet);
+assert.equal(renamedSheetTitle,'');
+const memAfterRn1=ctx.handle({schema:4,action:'list',group:migGid,token:'tok-member-legacy',supportsTransfer:true});
+assert.equal(memAfterRn1.groupName,'ค่าบ้านปาล์ม-กุน');
+// Owner renames both in-app and Google Sheets file (renameSheet: true)
+const rn2=ctx.handle({schema:4,action:'renameGroup',group:migGid,id:migRoll.sheetId,token:migRes.group.token,groupName:'บ้านเรา 2027 ใหม่',renameSheet:true});
+assert.ok(rn2.ok&&rn2.groupName==='บ้านเรา 2027 ใหม่'&&rn2.renamedSheet);
+assert.equal(renamedSheetTitle,'บ้านเรา 2027 ใหม่');
+console.log('Personal Hub renameGroup (in-app and sheet file) passed');
+
+
 
 
