@@ -621,7 +621,7 @@ public class Main extends Activity {
     return tv;
   }
 
-  TextView badge(LinearLayout l, String text, int bg, int fg) {
+  TextView badge(ViewGroup l, String text, int bg, int fg) {
     TextView tv = new TextView(this);
     tv.setText(text);
     tv.setTextSize(12);
@@ -629,9 +629,13 @@ public class Main extends Activity {
     tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
     tv.setPadding(dp(10), dp(4), dp(10), dp(4));
     style(tv, bg, 16, 0);
-    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-    lp.setMargins(0, 0, dp(6), 0);
-    l.addView(tv, lp);
+    if (l instanceof LinearLayout) {
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+      lp.setMargins(0, 0, dp(6), 0);
+      l.addView(tv, lp);
+    } else {
+      l.addView(tv, new ViewGroup.LayoutParams(-2, -2));
+    }
     return tv;
   }
 
