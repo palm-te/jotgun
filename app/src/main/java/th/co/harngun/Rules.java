@@ -479,6 +479,15 @@ public class Rules {
     int cancelledConvertCount = 0;
   }
 
+  private static final Pattern INTEREST_EXAMPLE_MARKER =
+      Pattern.compile(
+          "(?:ตัวอย่างการคำนวณดอกเบี้ย|ตัวอย่างใบแจ้งยอด|วิธีคำนวณดอกเบี้ย|วิธีการชำระเงินและตัวอย่าง|example\\s+of\\s+interest\\s+calculation|interest\\s+calculation\\s+example|methods\\s+of\\s+payment\\s+and\\s+example|sample\\s+(?:credit\\s+card\\s+)?statement)",
+          Pattern.CASE_INSENSITIVE);
+
+  static boolean isInterestExamplePage(String text) {
+    return text != null && !text.isEmpty() && INTEREST_EXAMPLE_MARKER.matcher(text).find();
+  }
+
   private static final Pattern SUMMARY_NOISE =
       Pattern.compile(
           "(?:previous\\s*balance|new\\s*balance|total\\s*(?:balance|due|amount|payment|spending|purchases|charges|credit)|minimum\\s*(?:payment|due)|credit\\s*limit|available\\s*credit|statement\\s*date|payment\\s*due|reward\\s*points?|point\\s*balance|sub\\s*-?\\s*total|ยอดยกมา|ยอดค้างชำระ|ยอดชำระขั้นต่ำ|ยอดรวมทั้งสิ้น|รวมยอด|วงเงินบัตร|วงเงินคงเหลือ|คะแนนสะสม|วันสรุปยอด|วันครบกำหนด)",
@@ -726,6 +735,7 @@ public class Rules {
     String[] lines = rawText.replace("\r", "").split("\n");
     for (int i = 0; i < lines.length; i++) {
       String line = lines[i].trim().replaceAll("\\s+", " ");
+      if (INTEREST_EXAMPLE_MARKER.matcher(line).find()) break;
       if (line.length() < 8) continue;
       String[] firstDate = extractLeadingDate(line, stmtYear);
       if (firstDate == null) continue;

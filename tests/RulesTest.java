@@ -261,6 +261,23 @@ public class RulesTest {
     eq(Statements.STATUS_DUPLICATE, rec3.results.get(0).status);
     eq(Statements.STATUS_DUPLICATE, rec3.results.get(1).status);
 
+    // KBank page 2 "Example of Interest Calculation" must NEVER be parsed as real transactions
+    String kbankPage1 = "KASIKORNBANK CREDIT CARD STATEMENT\n15/12/26 16/12/26 CAFE AMAZON 75.00\n";
+    String kbankPage2 =
+        "วิธีการชำระเงินและตัวอย่างการคำนวณดอกเบี้ย\n"
+            + "Methods of Payment and Example of Interest Calculation\n"
+            + "ตัวอย่างใบแจ้งยอดบัญชีบัตรเครดิตประจำเดือน สิงหาคม 2569\n"
+            + "01/08/2026 01/08/2026 CASH ADVANCE - ATM 4,000.00\n"
+            + "01/08/2026 01/08/2026 CASH ADVANCE FEE 100.00\n"
+            + "02/08/2026 03/08/2026 RIVERSIDE HOTEL 5,000.00\n"
+            + "10/08/2026 INTEREST CHARGE 17.53\n";
+    eq(false, Statements.isInterestExamplePage(kbankPage1));
+    eq(true, Statements.isInterestExamplePage(kbankPage2));
+    java.util.List<Statements.Item> kbankOnlyReal =
+        Statements.parseOfflineText(kbankPage1 + "\n" + kbankPage2, "kbank_dec.pdf", 2026);
+    eq(1, kbankOnlyReal.size());
+    eq("CAFE AMAZON", kbankOnlyReal.get(0).description);
+
     System.out.println(count + " passed");
   }
 }
