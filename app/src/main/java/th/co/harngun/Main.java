@@ -1232,7 +1232,220 @@ public class Main extends Activity {
             .show();
   }
 
-  void openExpenseAnalytics(List<JSONObject> rows, String initialScope) {
+  List<JSONObject> loadRows() {
+    Map<String, JSONObject> all = new LinkedHashMap<>();
+    try {
+      JSONArray cache = new JSONArray(p.getString("cache", "[]"));
+      for (int i = 0; i < cache.length(); i++) {
+        JSONObject r = cache.getJSONObject(i);
+        all.put(r.getString("id"), r);
+      }
+      for (String k : p.getAll().keySet()) {
+        if (k.startsWith("out-")) all.put(k.substring(4), new JSONObject(p.getString(k, "")));
+      }
+    } catch (Exception ignored) {
+    }
+    List<JSONObject> out = new ArrayList<>(all.values());
+    out.sort((a, b) -> b.optString("date").compareTo(a.optString("date")));
+    return out;
+  }
+
+  void openFilteredEntries(
+      String month, String catFilter, String methodFilter, String scope, Runnable onChanged) {
+    Dialog dlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
+    root.setBackgroundColor(0xfff4f8f6);
+    root.setOnApplyWindowInsetsListener(
+        (view, insets) -> {
+          view.setPadding(
+              insets.getSystemWindowInsetLeft(),
+              insets.getSystemWindowInsetTop(),
+              insets.getSystemWindowInsetRight(),
+              insets.getSystemWindowInsetBottom());
+          return insets.consumeSystemWindowInsets();
+        });
+
+    String titleText =
+        !catFilter.isEmpty()
+            ? (FILTER_NONE.equals(catFilter) ? t("ไม่ระบุหมวด", "No category") : catFilter)
+            : (FILTER_NONE.equals(methodFilter)
+                ? t("ไม่ระบุวิธีจ่าย", "No method")
+                : methodLabel(methodFilter));
+
+    LinearLayout topBar = row();
+    topBar.setPadding(dp(14), dp(12), dp(14), dp(10));
+    TextView backBtn = new TextView(this);
+    backBtn.setText("←");
+    backBtn.setTextSize(18);
+    backBtn.setTextColor(0xff005144);
+    backBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    backBtn.setGravity(Gravity.CENTER);
+    style(backBtn, 0xffe6f1ec, 18, 0);
+    backBtn.setOnClickListener(v -> dlg.dismiss());
+    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+    bLp.setMargins(0, 0, dp(10), 0);
+    topBar.addView(backBtn, bLp);
+
+    LinearLayout tCol = new LinearLayout(this);
+    tCol.setOrientation(LinearLayout.VERTICAL);
+    TextView hTitle = new TextView(this);
+    hTitle.setText(titleText);
+    hTitle.setTextSize(17);
+    hTitle.setTextColor(0xff141d1a);
+    hTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    tCol.addView(hTitle, -1, -2);
+    TextView hSub = new TextView(this);
+    hSub.setTextSize(12);
+    hSub.setTextColor(0xff55635d);
+    tCol.addView(hSub, -1, -2);
+    topBar.addView(tCol, new LinearLayout.LayoutParams(0, -2, 1));
+
+    TextView totalBadge = badge(topBar, "", 0xffe6f4ef, 0xff006b5b);
+    root.addView(topBar, -1, -2);
+
+    ScrollView sv = new ScrollView(this);
+    LinearLayout listBody = new LinearLayout(this);
+    listBody.setOrientation(LinearLayout.VERTICAL);
+    listBody.setPadding(dp(14), dp(4), dp(14), dp(20));
+    sv.addView(listBody);
+    root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+
+    Runnable[] rebuildList = {null};
+    rebuildList[0] =
+        () -> {
+          listBody.removeAllViews();
+          List<JSONObject> latest = loadRows();
+          List<JSONObject> matched = new ArrayList<>();
+          long totalShare = 0;
+          for (JSONObject r : latest) {
+            if ("void".equals(r.optString("status"))) continue;
+            if (!"expense".equals(r.optString("type"))) continue;
+            if (!MONTH_ALL.equals(month) && !r.optString("date").startsWith(month)) continue;
+            if (!catFilter.isEmpty()) {
+              String cv = r.optString("category").trim();
+              if (FILTER_NONE.equals(catFilter) ? !cv.isEmpty() : !catFilter.equals(cv)) continue;
+            }
+            if (!methodFilter.isEmpty()) {
+              String mv = r.optString("payment_method").trim();
+              if (FILTER_NONE.equals(methodFilter) ? !mv.isEmpty() : !methodFilter.equals(mv))
+                continue;
+            }
+            long fullAmt;
+            try {
+              fullAmt = cents(r.optString("amount", "0"));
+            } catch (Exception ignored) {
+              continue;
+            }
+            long share = Group.shareOf(fullAmt, r.optString("split"), scope);
+            if (share <= 0) continue;
+            matched.add(r);
+            totalShare += share;
+          }
+
+          List<String> subParts = new ArrayList<>();
+          subParts.add(monthLabel(month));
+          if (scope != null && !scope.isEmpty()) subParts.add(scope);
+          subParts.add(matched.size() + t(" รายการ", " entries"));
+          hSub.setText(String.join(" • ", subParts));
+          totalBadge.setText(baht(totalShare));
+
+          if (matched.isEmpty()) {
+            LinearLayout empty = sheetCard(listBody);
+            TextView emptyTv =
+                muted(empty, t("ไม่มีรายการในกลุ่มนี้แล้ว", "No entries left here"), 13.5f);
+            emptyTv.setGravity(Gravity.CENTER);
+            return;
+          }
+
+          for (JSONObject r : matched) {
+            String id = r.optString("id");
+            long fullAmt = 0;
+            try {
+              fullAmt = cents(r.optString("amount", "0"));
+            } catch (Exception ignored) {
+            }
+            long shareAmt = Group.shareOf(fullAmt, r.optString("split"), scope);
+            boolean showSplitSub = scope != null && !scope.isEmpty() && shareAmt != fullAmt;
+
+            LinearLayout c = sheetCard(listBody);
+            LinearLayout top = row();
+            TextView desc = new TextView(this);
+            desc.setText(r.optString("description"));
+            desc.setTextSize(15.5f);
+            desc.setTextColor(0xff141d1a);
+            desc.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            top.addView(desc, new LinearLayout.LayoutParams(0, -2, 1));
+
+            LinearLayout amtCol = new LinearLayout(this);
+            amtCol.setOrientation(LinearLayout.VERTICAL);
+            amtCol.setGravity(Gravity.END);
+            TextView amt = new TextView(this);
+            amt.setText(baht(shareAmt));
+            amt.setTextSize(15.5f);
+            amt.setTextColor(0xff141d1a);
+            amt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            amtCol.addView(amt, -2, -2);
+            if (showSplitSub) {
+              TextView fullTv = new TextView(this);
+              fullTv.setText(t("จาก " + baht(fullAmt), "of " + baht(fullAmt)));
+              fullTv.setTextSize(11.5f);
+              fullTv.setTextColor(0xff6b7b75);
+              amtCol.addView(fullTv, -2, -2);
+            }
+            top.addView(amtCol, -2, -2);
+            c.addView(top, -1, -2);
+
+            LinearLayout metaRow = row();
+            metaRow.setPadding(0, dp(5), 0, dp(2));
+            String catName = r.optString("category");
+            if (!catName.isEmpty()) badge(metaRow, catName, 0xffe6f4ef, 0xff006b5b);
+            TextView subMeta = new TextView(this);
+            subMeta.setText(
+                r.optString("date")
+                    + " • "
+                    + r.optString("paid_by")
+                    + t(" จ่าย • ", " paid • ")
+                    + describe(r));
+            subMeta.setTextSize(12.5f);
+            subMeta.setTextColor(0xff55635d);
+            metaRow.addView(subMeta, new LinearLayout.LayoutParams(0, -2, 1));
+            c.addView(metaRow, -1, -2);
+
+            muted(
+                c,
+                r.optString("source")
+                    + (r.optString("payment_method").isEmpty()
+                        ? ""
+                        : " • " + methodLabel(r.optString("payment_method")))
+                    + (r.optString("bank").isEmpty() ? "" : " • " + bankLabel(r.optString("bank")))
+                    + (p.contains("out-" + id) && p.contains("url")
+                        ? t(" • รอซิงก์", " • Pending sync")
+                        : ""),
+                12);
+
+            if (!p.getBoolean("conflict-" + id, false)
+                && !(p.contains("out-" + id) && p.contains("url"))) {
+              c.setOnClickListener(
+                  v ->
+                      edit(
+                          r,
+                          () -> {
+                            int sy = sv.getScrollY();
+                            rebuildList[0].run();
+                            sv.post(() -> sv.scrollTo(0, sy));
+                            if (onChanged != null) onChanged.run();
+                          }));
+            }
+          }
+        };
+
+    rebuildList[0].run();
+    dlg.setContentView(root);
+    dlg.show();
+  }
+
+  void openExpenseAnalytics(List<JSONObject> initialRows, String initialScope) {
     Dialog dlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
     LinearLayout root = new LinearLayout(this);
     root.setOrientation(LinearLayout.VERTICAL);
@@ -1248,9 +1461,6 @@ public class Main extends Activity {
         });
 
     String[] scopeRef = {initialScope == null ? "" : initialScope};
-    List<String> allMonths = availableMonths(rows);
-    List<String> stepperMonths = new ArrayList<>(allMonths);
-    stepperMonths.add(MONTH_ALL);
     String[] roster = names();
     List<String> members = new ArrayList<>();
     for (String nm : roster) if (nm != null && !nm.trim().isEmpty()) members.add(nm);
@@ -1320,9 +1530,19 @@ public class Main extends Activity {
     root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
 
     Runnable[] rebuild = {null};
+    Runnable refreshKeepScroll =
+        () -> {
+          int sy = sv.getScrollY();
+          rebuild[0].run();
+          sv.post(() -> sv.scrollTo(0, sy));
+        };
     rebuild[0] =
         () -> {
           content.removeAllViews();
+          List<JSONObject> rows = loadRows();
+          List<String> allMonths = availableMonths(rows);
+          List<String> stepperMonths = new ArrayList<>(allMonths);
+          stepperMonths.add(MONTH_ALL);
           String curM = activeMonth();
           String scope = scopeRef[0];
           int stepIdx = stepperMonths.indexOf(curM);
@@ -1706,17 +1926,7 @@ public class Main extends Activity {
               rowBox.addView(track, trLp);
 
               rowBox.setOnClickListener(
-                  v -> {
-                    entryFilter = 1;
-                    entryMonthFilter = MONTH_ALL.equals(curM) ? "" : curM;
-                    entryCategoryFilter = cKey;
-                    entryMethodFilter = "";
-                    entryMemberFilter = scope;
-                    entryLimit = 100;
-                    tab = 2;
-                    dlg.dismiss();
-                    scroll.scrollTo(0, 0);
-                  });
+                  v -> openFilteredEntries(curM, cKey, "", scope, refreshKeepScroll));
               cardB.addView(rowBox, -1, -2);
             }
           }
@@ -1816,17 +2026,7 @@ public class Main extends Activity {
               pmRow.addView(pmAmt, -2, -2);
 
               pmRow.setOnClickListener(
-                  v -> {
-                    entryFilter = 1;
-                    entryMonthFilter = MONTH_ALL.equals(curM) ? "" : curM;
-                    entryCategoryFilter = "";
-                    entryMethodFilter = mKey;
-                    entryMemberFilter = scope;
-                    entryLimit = 100;
-                    tab = 2;
-                    dlg.dismiss();
-                    scroll.scrollTo(0, 0);
-                  });
+                  v -> openFilteredEntries(curM, "", mKey, scope, refreshKeepScroll));
               LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(-1, -2);
               prLp.setMargins(0, dp(3), 0, dp(3));
               cardC.addView(pmRow, prLp);
@@ -3191,6 +3391,10 @@ public class Main extends Activity {
   }
 
   void edit(JSONObject r) {
+    edit(r, null);
+  }
+
+  void edit(JSONObject r, Runnable onSaved) {
     boolean slip = r.has("photo"), existing = r.has("id");
     String origin = source(r.optString("source"), slip);
     Dialog dlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
@@ -3961,6 +4165,7 @@ public class Main extends Activity {
             }
             dlg.dismiss();
             render();
+            if (onSaved != null) onSaved.run();
             sync();
             toast(t("บันทึกแล้ว", "Saved"));
           } catch (Exception ex) {
