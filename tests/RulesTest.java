@@ -393,6 +393,115 @@ public class RulesTest {
         Statements.matchLoanInstallmentRef(2626130L, "ALL__", "2026-11-11", 0, 0, fcRefs, fcUsed);
     eq(true, fix2 != null && fix2.dueCents == 262613L && fix2.instCur == 1 && fix2.instTotal == 10);
 
+    // Checksum verification on Krungsri First Choice (must pick 11,953.71 due over 69,247.29 total principal)
+    Statements.StatementTotals fcTotals = Statements.extractStatementTotals(fcStmt, "");
+    eq(1195371L, fcTotals.statementBalanceCents);
+    Statements.ChecksumReport fcCheck = Statements.verifyChecksum(fcItems, fcTotals);
+    eq(true, fcCheck.isMatched());
+    eq(0L, fcCheck.diffCents);
+    eq(1195371L, fcCheck.expectedCents);
+
+    // Coordinate-extracted structured table (" | " columns) for First Choice loan installments
+    String fcStructured =
+        "บริษัท อยุธยา แคปปิตอล เซอร์วิสเซส จำกัด\n"
+            + "วันสรุปยอด 15/12/2569\n"
+            + "รายการ | เงินต้นคงค้าง | ดอกเบี้ย | ค่าธรรมเนียม | สินเชื่อคงค้าง | งวดที่เรียกเก็บ | ยอดขั้นต่ำที่ต้องชำระ\n"
+            + "Other goods | 6,985.50 | 0.00 | 0.00 | 6,985.50 | 008/010 | 2,328.50\n"
+            + "อนุมัติวันที่ 11/04/69\n"
+            + "ALL__ | 26,261.30 | 0.00 | 0.00 | 26,261.30 | 001/010 | 2,626.13\n"
+            + "อนุมัติวันที่ 11/11/69\n"
+            + "ยอดเงินเรียกเก็บเดือนนี้และยอดค้างชำระ | 4,954.63\n";
+    java.util.List<Statements.Item> fcStructItems =
+        Statements.parseStructuredTable(fcStructured, "fc.pdf", 2026);
+    eq(2, fcStructItems.size());
+    eq(232850L, fcStructItems.get(0).cents);
+    eq(8, fcStructItems.get(0).instCur);
+    eq(262613L, fcStructItems.get(1).cents);
+    eq(1, fcStructItems.get(1).instCur);
+    Statements.ChecksumReport fcStructCheck =
+        Statements.verifyChecksum(
+            fcStructItems, Statements.extractStatementTotals("", fcStructured));
+    eq(true, fcStructCheck.isMatched());
+
+    // CardX (SCB): issuer detection + structured coordinate table with FX column vs THB column + horizontal summary box
+    String cardxStructured =
+        "CardX Credit Card e-Statement\n"
+            + "Statement Date 25/12/2026\n"
+            + "Previous Balance | Payments / Credits | New Charges | New Balance\n"
+            + "10,000.00 | 10,000.00 CR | 1,247.50 | 1,247.50\n"
+            + "Transaction Date | Posting Date | Description | Foreign Currency | Amount (THB)\n"
+            + "20/12/26 | 21/12/26 | NETFLIX.COM | USD 12.99 | 448.50\n"
+            + "22/12/26 | 23/12/26 | STARBUCKS BKK | | 799.00\n"
+            + "24/12/26 | 24/12/26 | CardX Payment Received | | 10,000.00 CR\n";
+    eq("CardX", Statements.detectCardIssuer(cardxStructured, "cardx.pdf"));
+    eq("SCB", Statements.issuerToBank("CardX"));
+    java.util.List<Statements.Item> cxItems =
+        Statements.parseStructuredTable(cardxStructured, "cardx.pdf", 2026);
+    eq(3, cxItems.size());
+    eq(44850L, cxItems.get(0).cents);
+    eq(true, cxItems.get(0).description.contains("NETFLIX.COM"));
+    eq(true, cxItems.get(0).description.contains("USD 12.99"));
+    eq(79900L, cxItems.get(1).cents);
+    eq(true, cxItems.get(2).isPayment && cxItems.get(2).isCredit);
+    Statements.StatementTotals cxTotals = Statements.extractStatementTotals("", cardxStructured);
+    eq(1000000L, cxTotals.previousBalanceCents);
+    eq(124750L, cxTotals.newChargesCents);
+    eq(124750L, cxTotals.statementBalanceCents);
+    Statements.ChecksumReport cxCheck = Statements.verifyChecksum(cxItems, cxTotals);
+    eq(true, cxCheck.isMatched());
+
+    // BBL: issuer detection + multi-card Sub-Total filtering
+    String bblStmt =
+        "Bangkok Bank Credit Card Statement\n"
+            + "Statement Date 28/12/2026\n"
+            + "10/12/26 11/12/26 TOPS SUPERMARKET 1,500.00\n"
+            + "15/12/26 16/12/26 SUB TOTAL FOR CARD 1,500.00\n"
+            + "18/12/26 19/12/26 GRAB TRANSPORT 320.00\n"
+            + "28/12/26 28/12/26 TOTAL FOR CARD 320.00\n"
+            + "New Balance 1,820.00\n";
+    eq("BBL", Statements.detectCardIssuer(bblStmt, "bbl.pdf"));
+    eq("BBL", Statements.issuerToBank("BBL"));
+    java.util.List<Statements.Item> bblItems = Statements.parseOfflineText(bblStmt, "bbl.pdf", 2026);
+    eq(2, bblItems.size());
+    eq(
+        true,
+        Statements.verifyChecksum(bblItems, Statements.extractStatementTotals(bblStmt, ""))
+            .isMatched());
+
+    // UOB: issuer detection + stop before trailing "Installment Plan Summary" table
+    String uobStmt =
+        "United Overseas Bank (Thai) TMRW Statement\n"
+            + "Statement Date 28/12/2026\n"
+            + "05/12/26 06/12/26 APPLE STORE TH 01/10 3,590.00\n"
+            + "12/12/26 13/12/26 CAFE AMAZON 85.00\n"
+            + "สรุปยอดผ่อนชำระคงเหลือ\n"
+            + "05/12/26 06/12/26 APPLE STORE TH 32,310.00\n"
+            + "Total Amount Due 3,675.00\n";
+    eq("UOB", Statements.detectCardIssuer(uobStmt, "uob.pdf"));
+    eq("UOB", Statements.issuerToBank("UOB"));
+    java.util.List<Statements.Item> uobItems = Statements.parseOfflineText(uobStmt, "uob.pdf", 2026);
+    eq(2, uobItems.size());
+    eq(359000L, uobItems.get(0).cents);
+    eq(8500L, uobItems.get(1).cents);
+
+    // Checksum mismatch detection + live flip to MATCHED when user edits misread item
+    Statements.StatementTotals ktcTotals = new Statements.StatementTotals();
+    ktcTotals.previousBalanceCents = 1200000L;
+    ktcTotals.paymentsCreditsCents = 1200000L;
+    ktcTotals.statementBalanceCents = 150000L;
+    java.util.List<Statements.Item> misItems = new java.util.ArrayList<>();
+    misItems.add(new Statements.Item("2026-12-05", "Payment-KTB", 1200000L, "KTB", "KTC", "", true, true, 0, 0));
+    misItems.add(new Statements.Item("2026-12-10", "SHOP A", 200000L, "KTB", "KTC", "", false, false, 0, 0));
+    Statements.ChecksumReport misCheck = Statements.verifyChecksum(misItems, ktcTotals);
+    eq(true, misCheck.isMismatch());
+    eq(50000L, misCheck.diffCents);
+    Statements.ReconcileSummary liveRec = Statements.reconcile(misItems, null, null, null);
+    liveRec.results.get(1).item.cents = 150000L; // user edits 2,000.00 -> 1,500.00
+    Statements.ChecksumReport fixedCheck =
+        Statements.recalculateChecksumFromMatches(liveRec.results, ktcTotals, misCheck);
+    eq(true, fixedCheck.isMatched());
+    eq(0L, fixedCheck.diffCents);
+
     System.out.println(count + " passed");
   }
 }

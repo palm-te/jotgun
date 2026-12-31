@@ -11,16 +11,20 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
 import com.tom_roush.pdfbox.pdmodel.PDDocument;
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException;
 import com.tom_roush.pdfbox.text.PDFTextStripper;
+import com.tom_roush.pdfbox.text.TextPosition;
 import java.io.*;
 import java.util.*;
 import org.json.*;
 
 /**
- * Handles PDF decryption (via PDFBox-Android), encrypted password vault (Android KeyStore AES-GCM),
- * imported statement fingerprint tracking, and skipped full-amount installment plans.
+ * Handles PDF decryption (via PDFBox-Android), coordinate-aware table extraction, encrypted
+ * password vault (Android KeyStore AES-GCM), imported statement fingerprint tracking, and skipped
+ * full-amount installment plans.
  */
 class PdfVault {
-  static final String[] CARD_ISSUERS = {"KBank", "KTC", "ttb", "Krungsri", "อื่น ๆ"};
+  static final String[] CARD_ISSUERS = {
+    "KBank", "KTC", "ttb", "Krungsri", "CardX", "BBL", "UOB", "อื่น ๆ"
+  };
   private static final int MAX_PDF_BYTES = 18 * 1024 * 1024; // 18 MB safety cap
   private static final int MAX_GEMINI_PDF_BYTES = 6 * 1024 * 1024; // 6 MB inlineData cap
   private static volatile boolean pdfBoxReady = false;
@@ -45,6 +49,7 @@ class PdfVault {
     final String usedPassword;
     final String matchedBank;
     final String extractedText;
+    final String structuredText;
     final byte[] decryptedPdfBytes;
     final int pageCount;
 
@@ -54,6 +59,7 @@ class PdfVault {
         String usedPassword,
         String matchedBank,
         String extractedText,
+        String structuredText,
         byte[] decryptedPdfBytes,
         int pageCount) {
       this.unlocked = unlocked;
@@ -61,6 +67,7 @@ class PdfVault {
       this.usedPassword = usedPassword;
       this.matchedBank = matchedBank;
       this.extractedText = extractedText;
+      this.structuredText = structuredText == null ? "" : structuredText;
       this.decryptedPdfBytes = decryptedPdfBytes;
       this.pageCount = pageCount;
     }
@@ -219,10 +226,12 @@ class PdfVault {
         doc = PDDocument.load(pdfBytes, pwd);
         int totalPages = doc.getNumberOfPages();
         StringBuilder keptText = new StringBuilder();
+        StringBuilder keptStructured = new StringBuilder();
         List<Integer> pagesToRemove = new ArrayList<>();
         try {
           PDFTextStripper stripper = new PDFTextStripper();
           stripper.setSortByPosition(true);
+          CoordinateTableStripper tableStripper = new CoordinateTableStripper();
           for (int pNum = 1; pNum <= totalPages; pNum++) {
             stripper.setStartPage(pNum);
             stripper.setEndPage(pNum);
@@ -232,11 +241,20 @@ class PdfVault {
             } else {
               if (keptText.length() > 0) keptText.append('\n');
               keptText.append(pageText);
+              try {
+                String pageTable = tableStripper.extractPage(doc, pNum);
+                if (!pageTable.isEmpty()) {
+                  if (keptStructured.length() > 0) keptStructured.append('\n');
+                  keptStructured.append(pageTable);
+                }
+              } catch (Exception ignored) {
+              }
             }
           }
         } catch (Exception ignored) {
         }
         String text = keptText.toString();
+        String structured = keptStructured.toString();
         for (int i = pagesToRemove.size() - 1; i >= 0; i--) {
           try {
             doc.removePage(pagesToRemove.get(i));
@@ -253,7 +271,7 @@ class PdfVault {
           if (out.length <= MAX_GEMINI_PDF_BYTES) plainBytes = out;
         } catch (Exception ignored) {
         }
-        return new UnlockResult(true, false, pwd, cand[1], text, plainBytes, keptPages);
+        return new UnlockResult(true, false, pwd, cand[1], text, structured, plainBytes, keptPages);
       } catch (InvalidPasswordException ex) {
         sawInvalidPassword = true;
       } finally {
@@ -265,8 +283,150 @@ class PdfVault {
         }
       }
     }
-    if (sawInvalidPassword) return new UnlockResult(false, true, "", hintedIssuer, "", null, 0);
+    if (sawInvalidPassword)
+      return new UnlockResult(false, true, "", hintedIssuer, "", "", null, 0);
     throw new IOException("Invalid PDF file");
+  }
+
+  /**
+   * Coordinate-aware PDFBox stripper that groups glyphs by (y) baseline and splits distinct
+   * horizontal table columns with " | " based on exact (x) gaps while keeping Thai combining marks
+   * attached to their base characters.
+   */
+  private static final class CoordinateTableStripper extends PDFTextStripper {
+    private static final class Frag {
+      float x, endX, y, spaceW;
+      final StringBuilder sb = new StringBuilder();
+
+      Frag(float x, float endX, float y, float spaceW, String initial) {
+        this.x = x;
+        this.endX = endX;
+        this.y = y;
+        this.spaceW = spaceW;
+        this.sb.append(initial);
+      }
+    }
+
+    private final List<Frag> frags = new ArrayList<>();
+
+    CoordinateTableStripper() throws IOException {
+      super();
+      setSortByPosition(true);
+    }
+
+    String extractPage(PDDocument doc, int pageNum) throws IOException {
+      frags.clear();
+      setStartPage(pageNum);
+      setEndPage(pageNum);
+      getText(doc);
+      if (frags.isEmpty()) return "";
+
+      // Group fragments into visual rows within ±3.0pt vertical baseline tolerance.
+      List<List<Frag>> rows = new ArrayList<>();
+      List<Float> rowYs = new ArrayList<>();
+      frags.sort((a, b) -> Float.compare(a.y, b.y));
+      for (Frag f : frags) {
+        String s = f.sb.toString().trim();
+        if (s.isEmpty()) continue;
+        int target = -1;
+        float bestDy = 3.2f;
+        for (int i = rows.size() - 1; i >= 0; i--) {
+          float dy = Math.abs(f.y - rowYs.get(i));
+          if (dy <= bestDy) {
+            bestDy = dy;
+            target = i;
+          } else if (f.y - rowYs.get(i) > 8.0f) {
+            break;
+          }
+        }
+        if (target < 0) {
+          List<Frag> nr = new ArrayList<>();
+          nr.add(f);
+          rows.add(nr);
+          rowYs.add(f.y);
+        } else {
+          rows.get(target).add(f);
+        }
+      }
+
+      StringBuilder out = new StringBuilder();
+      for (List<Frag> r : rows) {
+        r.sort((a, b) -> Float.compare(a.x, b.x));
+        List<String> cells = new ArrayList<>();
+        StringBuilder curCell = new StringBuilder();
+        float prevEndX = -1f;
+        float prevSpaceW = 3.5f;
+        for (Frag f : r) {
+          String txt = f.sb.toString().trim().replaceAll("\\s+", " ");
+          if (txt.isEmpty()) continue;
+          if (curCell.length() == 0) {
+            curCell.append(txt);
+          } else {
+            float gap = f.x - prevEndX;
+            float colThreshold = Math.max(prevSpaceW * 2.3f, 9.0f);
+            if (gap > colThreshold) {
+              cells.add(curCell.toString().trim());
+              curCell.setLength(0);
+              curCell.append(txt);
+            } else {
+              curCell.append(' ').append(txt);
+            }
+          }
+          prevEndX = Math.max(prevEndX, f.endX);
+          if (f.spaceW > 0.5f) prevSpaceW = f.spaceW;
+        }
+        if (curCell.length() > 0) cells.add(curCell.toString().trim());
+        if (cells.isEmpty()) continue;
+        if (out.length() > 0) out.append('\n');
+        if (cells.size() == 1) {
+          out.append(cells.get(0));
+        } else {
+          for (int i = 0; i < cells.size(); i++) {
+            if (i > 0) out.append(" | ");
+            out.append(cells.get(i));
+          }
+        }
+      }
+      return out.toString();
+    }
+
+    @Override
+    protected void writeString(String text, List<TextPosition> positions) {
+      if (positions == null || positions.isEmpty()) return;
+      Frag cur = null;
+      for (TextPosition pos : positions) {
+        String u = pos.getUnicode();
+        if (u == null || u.isEmpty()) continue;
+        char ch = u.charAt(0);
+        boolean isSpace = Character.isWhitespace(ch);
+        boolean isMark =
+            Character.getType(ch) == Character.NON_SPACING_MARK
+                || Character.getType(ch) == Character.COMBINING_SPACING_MARK
+                || pos.getWidthDirAdj() <= 0.01f;
+        float x = pos.getXDirAdj();
+        float w = Math.max(0f, pos.getWidthDirAdj());
+        float y = pos.getYDirAdj();
+        float sw = pos.getWidthOfSpace() > 0.5f ? pos.getWidthOfSpace() : 3.5f;
+
+        if (isSpace) {
+          if (cur != null) {
+            frags.add(cur);
+            cur = null;
+          }
+          continue;
+        }
+        if (cur == null) {
+          cur = new Frag(x, x + w, y, sw, u);
+        } else if (isMark || (Math.abs(y - cur.y) <= 3.0f && (x - cur.endX) <= Math.max(sw * 1.4f, 4.5f))) {
+          cur.sb.append(u);
+          if (!isMark) cur.endX = Math.max(cur.endX, x + w);
+        } else {
+          frags.add(cur);
+          cur = new Frag(x, x + w, y, sw, u);
+        }
+      }
+      if (cur != null) frags.add(cur);
+    }
   }
 
   // --- Imported Fingerprints (prevent re-importing identical PDF statements) ---
