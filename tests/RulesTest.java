@@ -311,6 +311,24 @@ public class RulesTest {
     eq(true, Statements.looksNegativeRawAmount("550.00 CR"));
     eq(false, Statements.looksNegativeRawAmount("799.00"));
 
+    // Group.shareOf exact split math & I18n display labels
+    eq(101L, Group.shareOf(101, "Palm,Kun", ""));
+    eq(51L, Group.shareOf(101, "Palm,Kun", "Palm"));
+    eq(50L, Group.shareOf(101, "Palm,Kun", "Kun"));
+    eq(0L, Group.shareOf(101, "Palm,Kun", "Other"));
+    eq(1000L, Group.shareOf(1000, "Palm", "Palm"));
+    eq(0L, Group.shareOf(1000, "Palm", "Kun"));
+    eq(3334L, Group.shareOf(10001, "A,B,C", "A"));
+    eq(3334L, Group.shareOf(10001, "A,B,C", "B"));
+    eq(3333L, Group.shareOf(10001, "A,B,C", "C"));
+    I18n.en = false;
+    eq("e-Wallet", I18n.methodLabel("กระเป๋าเงินดิจิทัล"));
+    eq("โอนเงิน", I18n.methodLabel("โอนเงิน"));
+    I18n.en = true;
+    eq("e-Wallet", I18n.methodLabel("กระเป๋าเงินดิจิทัล"));
+    eq("Transfer", I18n.methodLabel("โอนเงิน"));
+    I18n.en = false;
+
     System.out.println(count + " passed");
   }
 }

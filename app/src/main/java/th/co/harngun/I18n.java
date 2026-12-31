@@ -13,18 +13,17 @@ final class I18n {
 
   static String methodLabel(String value) {
     if (value == null || value.isEmpty()) return "";
+    if ("กระเป๋าเงินดิจิทัล".equals(value)) return "e-Wallet";
     if (!en) return value;
     switch (value) {
       case "เงินสด":
         return "Cash";
       case "โอนเงิน":
-        return "Bank transfer";
+        return "Transfer";
       case "บัตรเครดิต":
         return "Credit card";
       case "บัตรเดบิต":
         return "Debit card";
-      case "กระเป๋าเงินดิจิทัล":
-        return "E-wallet";
       case "อื่น ๆ":
         return "Other";
       default:

@@ -57,6 +57,19 @@ final class Group {
     }
   }
 
+  // Exact split share for one member (or full amount when member is null/empty).
+  static long shareOf(long amount, String split, String member) {
+    if (amount <= 0 || split == null || split.isEmpty()) return 0;
+    if (member == null || member.isEmpty()) return amount;
+    String[] group = split.split(",");
+    for (int i = 0; i < group.length; i++) {
+      if (member.equals(group[i])) {
+        return amount / group.length + (i < amount % group.length ? 1 : 0);
+      }
+    }
+    return 0;
+  }
+
   List<long[]> transfers() {
     long[] left = net.clone();
     List<long[]> result = new ArrayList<>();
