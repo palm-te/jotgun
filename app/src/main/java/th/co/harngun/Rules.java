@@ -493,7 +493,7 @@ public class Rules {
 
   private static final Pattern SUMMARY_NOISE =
       Pattern.compile(
-          "(?:previous\\s*balance|new\\s*balance|total\\s*(?:balance|due|amount|payment|spending|purchases|charges|credit)|minimum\\s*(?:payment|due)|credit\\s*limit|available\\s*credit|statement\\s*date|payment\\s*due|reward\\s*points?|point\\s*balance|sub\\s*-?\\s*total|ยอดยกมา|ยอดเรียกเก็บรอบที่แล้ว|สรุปยอดรอบนี้|ยอดค้างชำระ|ยอดชำระขั้นต่ำ|ยอดรวมทั้งสิ้น|รวมยอด|วงเงินบัตร|วงเงินคงเหลือ|คะแนนสะสม|วันสรุปยอด|วันครบกำหนด)",
+          "(?:previous\\s*balance|new\\s*balance|total\\s*(?:balance|due|amount|payment|spending|purchases|charges|credit)|minimum\\s*(?:payment|due)|credit\\s*limit|available\\s*credit|statement\\s*date|payment\\s*due|reward\\s*points?|point\\s*balance|sub\\s*-?\\s*total|ยอดยกมา|ยอดเรียกเก็บรอบที่แล้ว|สรุปยอดรอบนี้|ยอดค้างชำระ|ยอดชำระขั้นต่ำ|ยอดรวมทั้งสิ้น|ยอดเงินที่ยังไม่ถึงกำหนดชำระ|ยอดเงินเรียกเก็บเดือนนี้|รวมยอด|วงเงินบัตร|วงเงินคงเหลือ|คะแนนสะสม|วันสรุปยอด|วันครบกำหนด|^\\s*(?:สินเชื่อผ่อนชำระ|สินเชื่อบุคคล|personal\\s*loan|ค่างวด)\\s*$)",
           Pattern.CASE_INSENSITIVE);
 
   private static final Pattern PAYMENT_LINE =
@@ -508,11 +508,49 @@ public class Rules {
 
   private static final Pattern INST_EXPLICIT =
       Pattern.compile(
-          "(?:ipp|inst(?:allment)?|term|smart\\s*pay|so\\s*goood|flexi|u\\s*plan|pay\\s*plan|งวด(?:ที่)?)[^\\d]{0,6}0?(\\d{1,2})\\s*/\\s*0?(\\d{1,2})",
+          "(?:ipp|inst(?:allment)?|term|smart\\s*pay|so\\s*goood|flexi|u\\s*plan|pay\\s*plan|งวด(?:ที่)?)[^\\d]{0,6}0{0,2}(\\d{1,2})\\s*/\\s*0{0,2}(\\d{1,2})",
           Pattern.CASE_INSENSITIVE);
 
   private static final Pattern INST_PAREN =
-      Pattern.compile("[(\\[\\s]0?(\\d{1,2})\\s*/\\s*0?(\\d{1,2})(?:[)\\]\\s]|$)");
+      Pattern.compile("[(\\[\\s]0{0,2}(\\d{1,2})\\s*/\\s*0{0,2}(\\d{1,2})(?:[)\\]\\s]|$)");
+
+  private static final Pattern KHA_NGUAD_AMT =
+      Pattern.compile(
+          "(?:\\(\\s*)?ค่างวด\\s*:?\\s*(\\d{1,3}(?:,\\d{3})*\\.\\d{2}|\\d+\\.\\d{2})\\s*\\)?");
+
+  private static final Pattern APPROVAL_DATE =
+      Pattern.compile("อนุมัติวันที่\\s*(\\d{1,2})[/-](\\d{1,2})[/-](\\d{2,4})");
+
+  private static final Pattern LOAN_INSTALLMENT_ROW =
+      Pattern.compile(
+          "^(.+?)\\s+(\\d{1,3}(?:,\\d{3})*\\.\\d{2})(?:\\s+\\d{1,3}(?:,\\d{3})*\\.\\d{2}){1,5}\\s+0{0,2}(\\d{1,2})/0{0,2}(\\d{1,2})\\s+(\\d{1,3}(?:,\\d{3})*\\.\\d{2})\\s*$");
+
+  static final class LoanInstallmentRef {
+    final String description;
+    final String approvalDate;
+    final String billingDate;
+    final long remainingPrincipalCents;
+    final long dueCents;
+    final int instCur;
+    final int instTotal;
+
+    LoanInstallmentRef(
+        String description,
+        String approvalDate,
+        String billingDate,
+        long remainingPrincipalCents,
+        long dueCents,
+        int instCur,
+        int instTotal) {
+      this.description = description;
+      this.approvalDate = approvalDate;
+      this.billingDate = billingDate;
+      this.remainingPrincipalCents = remainingPrincipalCents;
+      this.dueCents = dueCents;
+      this.instCur = instCur;
+      this.instTotal = instTotal;
+    }
+  }
 
   private static final Set<Integer> COMMON_TENORS =
       new HashSet<>(Arrays.asList(2, 3, 4, 5, 6, 9, 10, 12, 15, 18, 24, 36, 48, 60));
@@ -541,6 +579,17 @@ public class Rules {
         || s.toUpperCase(Locale.ROOT).contains("CR");
   }
 
+  static long parseInstallmentDueFromText(String text) {
+    if (text == null || text.isEmpty()) return 0;
+    Matcher m = KHA_NGUAD_AMT.matcher(text);
+    if (!m.find()) return 0;
+    try {
+      return new BigDecimal(m.group(1).replace(",", "")).movePointRight(2).longValueExact();
+    } catch (Exception ignored) {
+      return 0;
+    }
+  }
+
   static String detectCardIssuer(String text, String fileName) {
     String src = ((fileName == null ? "" : fileName) + "\n" + (text == null ? "" : text));
     String head = src.length() > 3500 ? src.substring(0, 3500) : src;
@@ -563,6 +612,9 @@ public class Rules {
         || low.contains("กรุงศรี")
         || low.contains("uchoose")
         || low.contains("first choice")
+        || low.contains("firstchoice")
+        || low.contains("อยุธยา แคปปิตอล")
+        || low.contains("ayudhya capital")
         || low.contains("central the 1")
         || low.contains("lotus's money")
         || low.contains("kcc")) return "Krungsri";
@@ -576,7 +628,11 @@ public class Rules {
     if (low.equals("kbank") || low.contains("kasikorn")) return "KBank";
     if (low.equals("ktc") || low.equals("ktb") || low.contains("krungthai")) return "KTB";
     if (low.equals("ttb") || low.contains("tmb")) return "ttb";
-    if (low.equals("krungsri") || low.equals("bay") || low.contains("first choice")) return "BAY";
+    if (low.equals("krungsri")
+        || low.equals("bay")
+        || low.contains("first choice")
+        || low.contains("firstchoice")
+        || low.contains("ayudhya")) return "BAY";
     if (low.equals("scb") || low.contains("cardx")) return "SCB";
     if (low.equals("bbl") || low.contains("bangkok")) return "BBL";
     if (low.equals("uob")) return "UOB";
@@ -835,7 +891,123 @@ public class Rules {
               inst != null ? inst[1] : 0);
       out.add(item);
     }
+
+    // Also parse multi-column Personal Loan / Installment tables (e.g. Krungsri First Choice "สินเชื่อผ่อนชำระ")
+    // where each row lists Remaining Principal ... Installment Billed (008/010) ... Minimum Amount Due (monthly installment).
+    for (LoanInstallmentRef ref : extractLoanInstallmentRows(rawText, fallbackYear)) {
+      String itemDate =
+          !ref.billingDate.isEmpty()
+              ? ref.billingDate
+              : (!ref.approvalDate.isEmpty() ? ref.approvalDate : LocalDate.now().toString());
+      out.add(
+          new Item(
+              itemDate,
+              ref.description,
+              ref.dueCents,
+              bank,
+              issuer,
+              "",
+              false,
+              false,
+              ref.instCur,
+              ref.instTotal));
+    }
     return out;
+  }
+
+  static List<LoanInstallmentRef> extractLoanInstallmentRows(String rawText, int fallbackYear) {
+    List<LoanInstallmentRef> refs = new ArrayList<>();
+    if (rawText == null || rawText.trim().isEmpty()) return refs;
+    int stmtYear = fallbackYear;
+    String billingDate = Rules.date(rawText.length() > 2500 ? rawText.substring(0, 2500) : rawText);
+    if (!billingDate.isEmpty()) {
+      try {
+        stmtYear = LocalDate.parse(billingDate).getYear();
+      } catch (Exception ignored) {
+      }
+    }
+    String[] lines = rawText.replace("\r", "").split("\n");
+    for (int i = 0; i < lines.length; i++) {
+      String line = lines[i].trim().replaceAll("\\s+", " ");
+      if (!line.contains("สแกน") && INTEREST_EXAMPLE_MARKER.matcher(line).find()) break;
+      Matcher lm = LOAN_INSTALLMENT_ROW.matcher(line);
+      if (!lm.find()) continue;
+      String rawDesc = lm.group(1).trim();
+      if (rawDesc.isEmpty() || isSummaryNoise(rawDesc)) continue;
+      int instCur = Integer.parseInt(lm.group(3));
+      int instTotal = Integer.parseInt(lm.group(4));
+      if (instCur < 1 || instTotal < 2 || instCur > instTotal || instTotal > 60) continue;
+      long remainingCents, dueCents;
+      try {
+        remainingCents = new BigDecimal(lm.group(2).replace(",", "")).movePointRight(2).longValueExact();
+        dueCents = new BigDecimal(lm.group(5).replace(",", "")).movePointRight(2).longValueExact();
+      } catch (Exception ignored) {
+        continue;
+      }
+      if (dueCents <= 0) continue;
+
+      String approvalDate = "";
+      String approvalRaw = "";
+      for (int p = i + 1; p < Math.min(lines.length, i + 4); p++) {
+        String peek = lines[p].trim().replaceAll("\\s+", " ");
+        if (peek.isEmpty()) continue;
+        if (LOAN_INSTALLMENT_ROW.matcher(peek).find() || isSummaryNoise(peek)) break;
+        Matcher adm = APPROVAL_DATE.matcher(peek);
+        if (adm.find()) {
+          int d = Integer.parseInt(adm.group(1));
+          int mo = Integer.parseInt(adm.group(2));
+          int y = normalizeYear(Integer.parseInt(adm.group(3)), stmtYear);
+          approvalRaw = adm.group(1) + "/" + adm.group(2) + "/" + adm.group(3);
+          try {
+            approvalDate = LocalDate.of(y, mo, d).toString();
+          } catch (Exception ignored) {
+          }
+        }
+        long khaa = parseInstallmentDueFromText(peek);
+        if (khaa > 0) dueCents = khaa;
+      }
+      String fullDesc =
+          !approvalRaw.isEmpty() ? rawDesc + " (อนุมัติ " + approvalRaw + ")" : rawDesc;
+      refs.add(
+          new LoanInstallmentRef(
+              fullDesc, approvalDate, billingDate, remainingCents, dueCents, instCur, instTotal));
+    }
+    return refs;
+  }
+
+  static LoanInstallmentRef matchLoanInstallmentRef(
+      long extractedCents,
+      String desc,
+      String date,
+      int instCur,
+      int instTotal,
+      List<LoanInstallmentRef> refs,
+      boolean[] used) {
+    if (refs == null || refs.isEmpty()) return null;
+    // Pass 1: exact remainingPrincipal match + matching installment (cur/total) or approval date.
+    for (int j = 0; j < refs.size(); j++) {
+      if (used[j]) continue;
+      LoanInstallmentRef ref = refs.get(j);
+      if (extractedCents != ref.remainingPrincipalCents) continue;
+      boolean instMatch = instCur == ref.instCur && instTotal == ref.instTotal;
+      boolean dateMatch = !ref.approvalDate.isEmpty() && ref.approvalDate.equals(date);
+      if (instMatch || dateMatch) {
+        used[j] = true;
+        return ref;
+      }
+    }
+    // Pass 2: exact remainingPrincipal match when remaining != due and installment tag missing or matching.
+    for (int j = 0; j < refs.size(); j++) {
+      if (used[j]) continue;
+      LoanInstallmentRef ref = refs.get(j);
+      if (extractedCents != ref.remainingPrincipalCents) continue;
+      if (ref.remainingPrincipalCents == ref.dueCents) continue;
+      if (instCur == 0 || (instCur == ref.instCur && instTotal == ref.instTotal)) {
+        used[j] = true;
+        return ref;
+      }
+    }
+    return null;
   }
 
   private static boolean banksCompatible(String a, String b) {
