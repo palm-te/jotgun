@@ -23,24 +23,53 @@ function edited(e){
  if(g){locked(()=>read(t,g.members.map(x=>x.name)));return}
  if(props().getProperty('SPREADSHEET_ID')===sid)locked(()=>read(t))
 }
+function parseSplit(splitStr,amountCents,names){
+ const raw=String(splitStr||'').trim();
+ check(raw,'ผู้ร่วม');
+ const parts=raw.split(',').map(x=>x.trim()).filter(Boolean);
+ check(parts.length>0,'ผู้ร่วม');
+ if(raw.includes('=')){
+  const seen=new Set(),entries=[];
+  let sum=0;
+  for(const p of parts){
+   const eq=p.lastIndexOf('=');
+   check(eq>0&&eq<p.length-1,'ผู้ร่วม');
+   const name=p.slice(0,eq).trim(),amt=p.slice(eq+1).trim();
+   check(names.includes(name)&&!seen.has(name),'ผู้ร่วม');
+   check(/^\d+(\.\d{1,2})?$/.test(amt),'ยอดหารไม่ถูกต้อง');
+   const c=Math.round(Number(amt)*100);
+   check(c>0,'ยอดหารไม่ถูกต้อง');
+   seen.add(name);
+   sum+=c;
+   entries.push({name,cents:c});
+  }
+  check(sum===amountCents,'ผลรวมยอดหารต้องเท่ากับยอดรวม');
+  if(entries.length===1)return {canonical:entries[0].name,entries,isCustom:true};
+  return {canonical:entries.map(e=>e.name+'='+(e.cents/100).toFixed(2)).join(','),entries,isCustom:true};
+ }
+ check(parts.every(n=>names.includes(n))&&new Set(parts).size===parts.length,'ผู้ร่วม');
+ const each=Math.floor(amountCents/parts.length),rem=amountCents%parts.length;
+ const entries=parts.map((name,i)=>({name,cents:each+(i<rem?1:0)}));
+ return {canonical:parts.join(','),entries,isCustom:false};
+}
 function normalize(obj,names){
  const r={};for(const k of keys)r[k]=String(obj[k]??'').trim();
  r.status=r.status||'active';
  for(const k in choices)if(r[k]||['type','paid_by','source'].includes(k))check(choices[k].includes(r[k]),k);
  check(names.includes(r.paid_by),'ผู้จ่าย');
- const parts=r.split.split(',').map(x=>x.trim());
- check(parts.every(n=>names.includes(n))&&new Set(parts).size===parts.length,'ผู้ร่วม');
- r.split=parts.join(',');
- if(r.type==='transfer'){
-  check(r.split===r.paid_by,'Transfer ต้องเป็นบัญชีของสมาชิกคนเดียวกัน');
- }
- if(r.type==='settlement'){
-  check(parts.length===1&&r.paid_by!==r.split,'ผู้รับเงินคืน');
- }
  check(/^[\w-]{8,100}$/.test(r.id)&&r.description&&r.description.length<=200&&r.note.length<=2000&&r.category.length<=60,'ข้อมูลไม่ครบ');
  check(/^\d{4}-\d\d-\d\d$/.test(r.date)&&Number.isFinite(Date.parse(r.date))&&new Date(r.date).toISOString().slice(0,10)===r.date,'date');
  check(/^\d+(\.\d{1,2})?$/.test(r.amount)&&+r.amount>0&&+r.amount<1e9,'amount');
  r.amount=Number(r.amount).toFixed(2);
+ const amountCents=Math.round(Number(r.amount)*100);
+ const parsed=parseSplit(r.split,amountCents,names);
+ r.split=parsed.canonical;
+ if(r.type==='transfer'){
+  check(!parsed.isCustom&&r.split===r.paid_by,'Transfer ต้องเป็นบัญชีของสมาชิกคนเดียวกัน');
+ }
+ if(r.type==='settlement'){
+  check(!parsed.isCustom&&parsed.entries.length===1&&r.paid_by!==r.split,'ผู้รับเงินคืน');
+ }
  r.version=JSON.stringify(keys.filter(k=>k!=='updated_at').map(k=>r[k]));
  return r
 }
@@ -64,13 +93,17 @@ function read(t,names=members().map(x=>x.name)){
  });
  return {list,bad,ids,names}
 }
-function save(t,data,obj,base,maxRows=MAX_ROWS){
+function save(t,data,obj,base,maxRows=MAX_ROWS,memberList=null){
  const old=data.list.find(x=>x.id===obj.id);
  if(!old&&(base||data.ids.has(obj.id)))return {error:'ตรวจสอบรายการในชีต',conflict:true};
  const r=normalize({...obj,source:old?old.source:obj.source},data.names);
  if(old&&old.version===r.version)return {ok:true};
  if(old&&old.version!==base)return {error:'รายการถูกแก้ในชีต',conflict:true};
  check(old||['Slip','App'].includes(r.source),'source');
+ if(r.split.includes('=')){
+  const ss=t.getParent();
+  ensureCustomSplitSheet(props(),t,ss,memberList||data.names.map(name=>({name})),maxRows);
+ }
  r.updated_at=new Date().toISOString();
  const line=old?old.row:t.getLastRow()+1;
  check(line<=maxRows+1,'เกิน '+maxRows+' รายการ กรุณาปิดรอบขึ้นชีตใหม่');
@@ -87,14 +120,17 @@ function computeTransfers(list,names){
   if(!(cents>0))continue;
   const p=names.indexOf(r.paid_by);
   if(p<0)continue;
-  const parts=r.split.split(',').map(x=>names.indexOf(x.trim())).filter(i=>i>=0);
-  if(!parts.length)continue;
+  let parsed;
+  try{parsed=parseSplit(r.split,cents,names)}catch(err){continue}
   if(r.type==='settlement'){
-   if(parts.length===1&&parts[0]!==p){net[p]+=cents;net[parts[0]]-=cents}
+   const recv=names.indexOf(parsed.entries[0].name);
+   if(!parsed.isCustom&&parsed.entries.length===1&&recv>=0&&recv!==p){net[p]+=cents;net[recv]-=cents}
   }else{
    net[p]+=cents;
-   const each=Math.floor(cents/parts.length),rem=cents%parts.length;
-   parts.forEach((idx,k)=>{net[idx]-=each+(k<rem?1:0)});
+   for(const e of parsed.entries){
+    const idx=names.indexOf(e.name);
+    if(idx>=0)net[idx]-=e.cents;
+   }
   }
  }
  const owes=net.map((v,i)=>({i,v})).filter(x=>x.v<0).map(x=>({i:x.i,v:-x.v}));
@@ -140,7 +176,7 @@ function showMembers(ss,list,rowLimit=MAX_ROWS){
  const limit=Math.min(rowLimit,Math.max(500,t.getMaxRows()-1));
  for(const [key,options] of Object.entries({...choices,paid_by:names,split:splits})){
   t.getRange(2,keys.indexOf(key)+1,limit,1).setDataValidation(
-    SpreadsheetApp.newDataValidation().requireValueInList(options,true).setAllowInvalid(false).build())
+    SpreadsheetApp.newDataValidation().requireValueInList(options,true).setAllowInvalid(key==='split').build())
  }
 }
 function buildGroupSheet(name,folderId,memberList){
@@ -230,7 +266,15 @@ function rename(t,list,q,groupObj){
  const count=t.getLastRow()-1;
  if(count>0){
   const range=t.getRange(2,6,count,2);
-  const rows=range.getValues().map(row=>row.map(value=>String(value).split(',').map(n=>n.trim()===q.previous?next:n).join(',')));
+  const rows=range.getValues().map(row=>row.map(value=>String(value).split(',').map(part=>{
+   const s=part.trim();
+   const eq=s.lastIndexOf('=');
+   if(eq>0){
+    const nm=s.slice(0,eq).trim();
+    return (nm===q.previous?next:nm)+'='+s.slice(eq+1).trim();
+   }
+   return s===q.previous?next:part;
+  }).join(',')));
   check(!range.getFormulas().flat().some(Boolean)&&!rows.flat().some(v=>v.startsWith('=')),'ตรวจคอลัมน์ชื่อ');
   range.clearDataValidations();
   range.setValues(rows)
@@ -450,7 +494,7 @@ function handle(q){
  }
  check(q.id===id,'ตรวจไฟล์ปลายทาง');
  if(q.action==='categories')return saveCategories(p,categoryKey,q);
- if(q.action==='save')return save(t,read(t,list.map(x=>x.name)),q.record,q.base,maxRows);
+ if(q.action==='save')return save(t,read(t,list.map(x=>x.name)),q.record,q.base,maxRows,list);
  check(owner,'เฉพาะเจ้าของ');
  if(q.action==='migrateLegacy')return migrateLegacyToHubImpl(p,q);
  if(q.action==='invite')return invite(ss,list,q,groupObj);
@@ -517,6 +561,60 @@ function upgradeTransfer(){
  })
 }
 
+// Dual-mode Calc formulas supporting both equal ("Palm,Kun") and custom ("Palm=300.00,Kun=200.00") splits.
+function calcValExpr(memCell,r){
+ const h='","&M'+r+'&","';
+ const pos='FIND(","&'+memCell+'&"=",'+h+')+LEN('+memCell+')+2';
+ return 'IF('+memCell+'="",0,IFERROR(VALUE(MID('+h+','+pos+',FIND(",",' +h+','+pos+')-('+pos+'))),0))';
+}
+function calcShareFormula(memCell,r){
+ const eq='IFERROR(IF('+memCell+'="",0,(INT(ROUND(B'+r+'*100,0)/N'+r+')+IF(LEN(LEFT(M'+r+',FIND(","&'+memCell+'&",",","&M'+r+'&",")-1))-LEN(SUBSTITUTE(LEFT(M'+r+',FIND(","&'+memCell+'&",",","&M'+r+'&",")-1),",",""))<MOD(ROUND(B'+r+'*100,0),N'+r+'),1,0))/100),0)';
+ return '=IF(B'+r+'=0,0,IF(ISNUMBER(FIND("=",M'+r+')),'+calcValExpr(memCell,r)+','+eq+'))';
+}
+function calcStatusFormula(r){
+ const mems=['Members!A2','Members!A3','Members!A4','Members!A5','Members!A6'];
+ const eqCount='SUM('+mems.map(m=>'IF(AND('+m+'<>"",ISNUMBER(FIND(","&'+m+'&",",","&M'+r+'&","))),1,0)').join(',')+')=N'+r;
+ const customCount='SUM('+mems.map(m=>'IF(AND('+m+'<>"",ISNUMBER(FIND(","&'+m+'&"=",","&M'+r+'&",")),'+calcValExpr(m,r)+'>0),1,0)').join(',')+')=N'+r;
+ const customSum='ROUND(SUM('+mems.map(m=>calcValExpr(m,r)).join(',')+'),2)=Transactions!E'+r;
+ const splitCheck='IF(ISNUMBER(FIND("=",M'+r+')),AND(Transactions!C'+r+'="expense",'+customCount+','+customSum+'),AND('+eqCount+',OR(Transactions!C'+r+'="expense",AND(Transactions!C'+r+'="settlement",N'+r+'=1,Transactions!F'+r+'<>M'+r+'))))';
+ const dateOk='IFERROR(TEXT(DATE(LEFT(Transactions!B'+r+',4),MID(Transactions!B'+r+',6,2),RIGHT(Transactions!B'+r+',2)),"yyyy-mm-dd")=Transactions!B'+r+',FALSE)';
+ const baseChecks='AND(OR(Transactions!J'+r+'="",Transactions!J'+r+'="active"),Transactions!D'+r+'<>"",ISNUMBER(Transactions!E'+r+'),Transactions!E'+r+'>0,ROUND(Transactions!E'+r+',2)=Transactions!E'+r+',Transactions!F'+r+'<>"",COUNTIF(Members!A2:A6,Transactions!F'+r+')=1,N'+r+'>0,'+dateOk+')';
+ const transferOk='AND('+baseChecks+',NOT(ISNUMBER(FIND("=",M'+r+'))),Transactions!F'+r+'=Transactions!G'+r+')';
+ return '=IF(OR(COUNTA(Transactions!B'+r+':J'+r+')=0,Transactions!J'+r+'="void"),"",IF(Transactions!C'+r+'="transfer",IF('+transferOk+',"OK","ตรวจสอบ"),IF(AND('+baseChecks+','+splitCheck+'),"OK","ตรวจสอบ")))';
+}
+
+// Automatically upgrades column G validation and (if present) Legacy Calc formulas to support custom splits once per sheet.
+function ensureCustomSplitSheet(p,t,ss,list,maxRows=MAX_ROWS){
+ if(!ss||!t)return;
+ const sid=ss.getId();
+ const flagKey='CUSTOM_SPLIT_CALC_'+sid;
+ if(p.getProperty(flagKey)==='1')return;
+ if(list&&list.length)showMembers(ss,list,maxRows);
+ const calc=ss.getSheetByName('Calc');
+ if(calc&&calc.getMaxRows()>=2){
+  const endRow=Math.min(calc.getMaxRows(),maxRows+1);
+  const aRows=[],cgRows=[];
+  const mems=['Members!A2','Members!A3','Members!A4','Members!A5','Members!A6'];
+  for(let r=2;r<=endRow;r++){
+   aRows.push([calcStatusFormula(r)]);
+   cgRows.push(mems.map(m=>calcShareFormula(m,r)));
+  }
+  if(aRows.length){
+   calc.getRange(2,1,aRows.length,1).setFormulas(aRows);
+   calc.getRange(2,3,cgRows.length,5).setFormulas(cgRows);
+  }
+ }
+ p.setProperty(flagKey,'1');
+}
+
+function upgradeCustomSplit(){
+ locked(()=>{
+  const p=props(),t=sheet(),ss=t.getParent();
+  p.deleteProperty('CUSTOM_SPLIT_CALC_'+ss.getId());
+  ensureCustomSplitSheet(p,t,ss,members(),MAX_ROWS);
+ })
+}
+
 function expandSheetTo5000(p,t,ss,list,force){
  const endRow=MAX_ROWS+1;
  if(!force&&t.getMaxRows()>=endRow&&p.getProperty('LEGACY_MAX_ROWS')===String(MAX_ROWS))return;
@@ -552,5 +650,6 @@ function upgradeTo5000(){
   expandSheetTo5000(p,t,ss,members(),true);
  })
 }
+
 
 
