@@ -148,13 +148,17 @@ class Gemini {
             + "  - amount: positive decimal string with 2 decimals like \"165.00\"\n"
             + "  - is_credit: boolean — MUST be true if the printed amount has ANY minus sign (including spaced minus like \"- 200.00\" or \"- 550.00\" on KTC statements, trailing \"-\", or Unicode \"−\"), parentheses \"(550.00)\", \"CR\", or is a refund/cashback/reversal/payment\n"
             + "  - is_payment: boolean (true for credit card bill payment received / Payment-KTB / direct debit / auto pay)\n"
-            + "  - installment_current: integer (e.g. 1 for 01/10, 0 if not an installment)\n"
-            + "  - installment_total: integer (e.g. 10 for 01/10, 0 if not an installment)\n"
+            + "  - installment_current: integer (e.g. 1 for 01/10 or 001/010, 8 for 008/010, 0 if not an installment)\n"
+            + "  - installment_total: integer (e.g. 10 for 01/10 or 008/010, 0 if not an installment)\n"
             + "  - category: pick best match from ["
             + catList
             + "] or \"\"\n"
             + "Rules: Include every actual cardholder transaction row (including negative/CR conversions, refunds, and installment rows). "
-            + "Exclude previous balance (ยอดเรียกเก็บรอบที่แล้ว), total balance (สรุปยอดรอบนี้), minimum payment, credit limit, reward points, and headers. "
+            + "Exclude statement-level summary rows: previous balance (ยอดเรียกเก็บรอบที่แล้ว), total balance (สรุปยอดรอบนี้, ยอดรวมทั้งสิ้น), unbilled balance (ยอดเงินที่ยังไม่ถึงกำหนดชำระ), statement total due (ยอดเงินเรียกเก็บเดือนนี้และยอดค้างชำระ), section total headers (สินเชื่อผ่อนชำระ), credit limit, reward points, and headers. "
+            + "CRITICAL FOR INSTALLMENT TABLES (e.g. Krungsri First Choice สินเชื่อบุคคล / Personal Loan / สินเชื่อผ่อนชำระ): "
+            + "When an installment table shows multiple amount columns such as 'เงินต้นคงค้าง / Remaining Principal', 'สินเชื่อคงค้าง / Outstanding Balance', 'งวดที่เรียกเก็บ / Installment Billed' (e.g. 008/010), and rightmost 'ยอดขั้นต่ำที่ต้องชำระ / Minimum Amount Due' (also noted as '(ค่างวด X.XX )' under the description), "
+            + "you MUST extract ONLY the monthly installment due for THIS billing cycle (the rightmost 'ยอดขั้นต่ำที่ต้องชำระ' / 'ค่างวด' amount, e.g. 2,328.50, 711.70, 2,626.13) — NEVER extract 'เงินต้นคงค้าง / Remaining Principal' or 'สินเชื่อคงค้าง / Outstanding Balance' (e.g. 6,985.50, 26,261.30)! "
+            + "Do NOT emit a separate item for a wrapped '(ค่างวด X.XX )' line at the top of the next page. For rows that only list an approval date (อนุมัติวันที่), use the statement date (วันสรุปยอด) as `date` so the monthly installment is recorded in this billing cycle, and include the approval date in `description` if the merchant name is generic like 'Other goods' or 'ALL__'. "
             + "CRITICAL: Thai credit card statements contain a mandatory 'Example of Interest Calculation' / 'ตัวอย่างการคำนวณดอกเบี้ย' / 'ตัวอย่างใบแจ้งยอด' / 'Methods of Payment' section or page with fake sample rows (such as CASH ADVANCE - ATM 4,000.00, RIVERSIDE HOTEL 5,000.00, INTEREST CHARGE). NEVER extract ANY rows from interest calculation examples, sample statements, or payment instruction sections.";
 
     JSONArray parts = new JSONArray().put(new JSONObject().put("text", prompt));
@@ -202,12 +206,19 @@ class Gemini {
     String issuer = raw.optString("issuer", "").trim();
     if (issuer.isEmpty()) issuer = Statements.detectCardIssuer(extractedText, fileName);
     String bank = Statements.issuerToBank(issuer);
-    // Cross-check against deterministic offline PDF text parse so spaced minus signs (e.g. KTC "- 550.00") are NEVER missed.
+    // Cross-check against deterministic offline PDF text parse so spaced minus signs (e.g. KTC "- 550.00")
+    // and Krungsri First Choice remaining-principal vs monthly-installment amounts are NEVER misread.
+    int curYear = LocalDate.now().getYear();
     List<Statements.Item> offlineRef =
         extractedText != null && !extractedText.isEmpty()
-            ? Statements.parseOfflineText(extractedText, fileName, LocalDate.now().getYear())
+            ? Statements.parseOfflineText(extractedText, fileName, curYear)
             : Collections.emptyList();
     boolean[] offlineUsed = new boolean[offlineRef.size()];
+    List<Statements.LoanInstallmentRef> loanRefs =
+        extractedText != null && !extractedText.isEmpty()
+            ? Statements.extractLoanInstallmentRows(extractedText, curYear)
+            : Collections.emptyList();
+    boolean[] loanUsed = new boolean[loanRefs.size()];
 
     List<Statements.Item> items = new ArrayList<>();
     JSONArray arr = raw.optJSONArray("items");
@@ -241,7 +252,9 @@ class Gemini {
         }
         if (date.isEmpty()) date = LocalDate.now().toString();
         String desc = o.optString("description", "").trim();
-        if (desc.isEmpty() || Statements.isSummaryNoise(desc)) continue;
+        if (desc.isEmpty()
+            || Statements.isSummaryNoise(desc)
+            || desc.matches("^\\(?\\s*ค่างวด\\s*[\\d,.]+\\s*\\)?$")) continue;
         if (desc.length() > 160) desc = desc.substring(0, 160).trim();
         String cat = "";
         String rawCat = o.optString("category", "").trim();
@@ -255,6 +268,39 @@ class Gemini {
         }
         boolean isCredit = o.optBoolean("is_credit", false) || neg;
         boolean isPayment = o.optBoolean("is_payment", false) || Statements.isPaymentLine(desc);
+        int instCur = o.optInt("installment_current", 0);
+        int instTotal = o.optInt("installment_total", 0);
+        if (instCur < 0 || instTotal < 2 || instCur > instTotal || instTotal > 60) {
+          instCur = 0;
+          instTotal = 0;
+        }
+        if (instCur == 0) {
+          int[] parsedInst = Statements.parseInstallment(desc);
+          if (parsedInst != null) {
+            instCur = parsedInst[0];
+            instTotal = parsedInst[1];
+          }
+        }
+        // Deterministic guard #1: if description explicitly contains "(ค่างวด X.XX )", use that monthly due amount!
+        long khaaDue = Statements.parseInstallmentDueFromText(desc);
+        if (khaaDue > 0 && khaaDue != cents) {
+          cents = khaaDue;
+        }
+        // Deterministic guard #2: if AI accidentally grabbed Remaining Principal instead of Monthly Installment Due
+        // on a Personal Loan / Krungsri First Choice table, override with the exact monthly due from PDF text!
+        Statements.LoanInstallmentRef loanMatch =
+            Statements.matchLoanInstallmentRef(
+                cents, desc, date, instCur, instTotal, loanRefs, loanUsed);
+        if (loanMatch != null) {
+          cents = loanMatch.dueCents;
+          if (instCur == 0) {
+            instCur = loanMatch.instCur;
+            instTotal = loanMatch.instTotal;
+          }
+          if (!loanMatch.billingDate.isEmpty() && date.equals(loanMatch.approvalDate)) {
+            date = loanMatch.billingDate;
+          }
+        }
         // Deterministic PDF-text cross-verification for credit/payment sign!
         for (int j = 0; j < offlineRef.size(); j++) {
           if (offlineUsed[j]) continue;
@@ -265,12 +311,6 @@ class Gemini {
             offlineUsed[j] = true;
             break;
           }
-        }
-        int instCur = o.optInt("installment_current", 0);
-        int instTotal = o.optInt("installment_total", 0);
-        if (instCur < 0 || instTotal < 2 || instCur > instTotal || instTotal > 60) {
-          instCur = 0;
-          instTotal = 0;
         }
         items.add(
             new Statements.Item(

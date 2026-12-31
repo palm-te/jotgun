@@ -329,6 +329,70 @@ public class RulesTest {
     eq("Transfer", I18n.methodLabel("โอนเงิน"));
     I18n.en = false;
 
+    // Krungsri First Choice Personal Loan / Installment statement (must extract monthly due, NEVER remaining principal!)
+    String fcStmt =
+        "บริษัท อยุธยา แคปปิตอล เซอร์วิสเซส จำกัด (สำนักงานใหญ่)\n"
+            + "วันสรุปยอด 15/12/2569\n"
+            + "สินเชื่อบุคคล Personal Loan\n"
+            + "สินเชื่อผ่อนชำระ 69,247.29 0.00 0.00 0.00 69,247.29 11,953.71\n"
+            + "Other goods 969.00 0.00 0.00 0.00 969.00 010/010 969.00\n"
+            + "อนุมัติวันที่ 03/02/69\n"
+            + "(ค่างวด 969.00 )\n"
+            + "Other goods 751.60 0.00 0.00 0.00 751.60 010/010 751.60\n"
+            + "อนุมัติวันที่ 09/02/69\n"
+            + "(ค่างวด 751.60 )\n"
+            + "Other goods 6,985.50 0.00 0.00 0.00 6,985.50 008/010 2,328.50\n"
+            + "อนุมัติวันที่ 11/04/69\n"
+            + "(ค่างวด 2,328.50 )\n"
+            + "Other goods 3,558.50 0.00 0.00 0.00 3,558.50 006/010 711.70\n"
+            + "อนุมัติวันที่ 08/06/69\n"
+            + "(ค่างวด 711.70 )\n"
+            + "ALL__ 1,130.55 0.00 0.00 0.00 1,130.55 006/006 1,130.55\n"
+            + "อนุมัติวันที่ 08/06/69\n"
+            + "(ค่างวด 1,130.55 )\n"
+            + "Other goods 4,673.20 0.00 0.00 0.00 4,673.20 004/010 667.60\n"
+            + "อนุมัติวันที่ 29/07/69\n"
+            + "(ค่างวด 667.60 )\n"
+            + "ALL__ 24,917.64 0.00 0.00 0.00 24,917.64 002/010 2,768.63\n"
+            + "อนุมัติวันที่ 10/10/69\n"
+            + "(ค่างวด 2,768.63 )\n"
+            + "ALL__ 26,261.30 0.00 0.00 0.00 26,261.30 001/010 2,626.13\n"
+            + "อนุมัติวันที่ 11/11/69\n"
+            + "(ค่างวด 2,626.13 )\n"
+            + "ยอดรวมทั้งสิ้น 69,247.29 0.00 0.00 0.00 69,247.29 11,953.71\n"
+            + "ยอดเงินที่ยังไม่ถึงกำหนดชำระ 57,293.58 0.00 0.00 0.00 57,293.58\n"
+            + "ยอดเงินเรียกเก็บเดือนนี้และยอดค้างชำระ (ถ้ามี) 11,953.71 0.00 0.00 0.00 11,953.71\n";
+    eq("Krungsri", Statements.detectCardIssuer(fcStmt, "fc.pdf"));
+    eq("BAY", Statements.issuerToBank("Krungsri"));
+    java.util.List<Statements.Item> fcItems = Statements.parseOfflineText(fcStmt, "fc.pdf", 2026);
+    eq(8, fcItems.size());
+    long fcSum = 0;
+    for (Statements.Item it : fcItems) fcSum += it.cents;
+    eq(1195371L, fcSum);
+    eq(232850L, fcItems.get(2).cents);
+    eq(8, fcItems.get(2).instCur);
+    eq(10, fcItems.get(2).instTotal);
+    eq(71170L, fcItems.get(3).cents);
+    eq(66760L, fcItems.get(5).cents);
+    eq(276863L, fcItems.get(6).cents);
+    eq(262613L, fcItems.get(7).cents);
+    eq(1, fcItems.get(7).instCur);
+    eq(10, fcItems.get(7).instTotal);
+    eq("2026-12-15", fcItems.get(2).date);
+    eq(232850L, Statements.parseInstallmentDueFromText("Other goods (ค่างวด 2,328.50 )"));
+    int[] padInst = Statements.parseInstallment("Other goods 008/010");
+    eq(true, padInst != null && padInst[0] == 8 && padInst[1] == 10);
+    // Deterministic AI rescue when Gemini mistakenly outputs Remaining Principal instead of Monthly Due
+    java.util.List<Statements.LoanInstallmentRef> fcRefs =
+        Statements.extractLoanInstallmentRows(fcStmt, 2026);
+    boolean[] fcUsed = new boolean[fcRefs.size()];
+    Statements.LoanInstallmentRef fix1 =
+        Statements.matchLoanInstallmentRef(698550L, "Other goods", "2026-04-11", 8, 10, fcRefs, fcUsed);
+    eq(true, fix1 != null && fix1.dueCents == 232850L);
+    Statements.LoanInstallmentRef fix2 =
+        Statements.matchLoanInstallmentRef(2626130L, "ALL__", "2026-11-11", 0, 0, fcRefs, fcUsed);
+    eq(true, fix2 != null && fix2.dueCents == 262613L && fix2.instCur == 1 && fix2.instTotal == 10);
+
     System.out.println(count + " passed");
   }
 }
