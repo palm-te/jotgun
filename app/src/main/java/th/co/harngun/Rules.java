@@ -474,14 +474,91 @@ public class Rules {
     }
   }
 
+  static final class StatementTotals {
+    long previousBalanceCents;
+    long paymentsCreditsCents;
+    long newChargesCents;
+    long statementBalanceCents;
+
+    boolean hasAnyTarget() {
+      return newChargesCents > 0 || statementBalanceCents > 0;
+    }
+
+    static StatementTotals merge(StatementTotals primary, StatementTotals fallback) {
+      StatementTotals out = new StatementTotals();
+      if (primary != null) {
+        out.previousBalanceCents = primary.previousBalanceCents;
+        out.paymentsCreditsCents = primary.paymentsCreditsCents;
+        out.newChargesCents = primary.newChargesCents;
+        out.statementBalanceCents = primary.statementBalanceCents;
+      }
+      if (fallback != null) {
+        if (out.previousBalanceCents <= 0) out.previousBalanceCents = fallback.previousBalanceCents;
+        if (out.paymentsCreditsCents <= 0) out.paymentsCreditsCents = fallback.paymentsCreditsCents;
+        if (out.newChargesCents <= 0) out.newChargesCents = fallback.newChargesCents;
+        if (out.statementBalanceCents <= 0)
+          out.statementBalanceCents = fallback.statementBalanceCents;
+      }
+      return out;
+    }
+  }
+
+  static final class ChecksumReport {
+    static final String STATUS_MATCHED = "MATCHED";
+    static final String STATUS_MISMATCH = "MISMATCH";
+    static final String STATUS_UNAVAILABLE = "UNAVAILABLE";
+
+    final String status;
+    final long expectedCents;
+    final long actualCents;
+    final long diffCents;
+    final String labelTh;
+    final String labelEn;
+    boolean selfCorrected;
+
+    ChecksumReport(
+        String status,
+        long expectedCents,
+        long actualCents,
+        long diffCents,
+        String labelTh,
+        String labelEn) {
+      this.status = status;
+      this.expectedCents = expectedCents;
+      this.actualCents = actualCents;
+      this.diffCents = diffCents;
+      this.labelTh = labelTh == null ? "" : labelTh;
+      this.labelEn = labelEn == null ? "" : labelEn;
+    }
+
+    boolean isMatched() {
+      return STATUS_MATCHED.equals(status);
+    }
+
+    boolean isMismatch() {
+      return STATUS_MISMATCH.equals(status);
+    }
+
+    boolean isAvailable() {
+      return !STATUS_UNAVAILABLE.equals(status);
+    }
+  }
+
   static final class ReconcileSummary {
     final List<MatchResult> results = new ArrayList<>();
     int cancelledConvertCount = 0;
+    StatementTotals statementTotals;
+    ChecksumReport checksum;
   }
 
   private static final Pattern INTEREST_EXAMPLE_MARKER =
       Pattern.compile(
           "(?:ตัวอย่างการคำนวณดอกเบี้ย|ตัวอย่างใบแจ้งยอด|วิธีคำนวณดอกเบี้ย|วิธีการชำระเงินและตัวอย่าง|example\\s+of\\s+interest\\s+calculation|interest\\s+calculation\\s+example|methods\\s+of\\s+payment\\s+and\\s+example|sample\\s+(?:credit\\s+card\\s+)?statement)",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern TRAILING_SUMMARY_SECTION =
+      Pattern.compile(
+          "(?:^|\\|)\\s*(?:installment\\s+(?:plan\\s+)?summary|unbilled\\s+installment|outstanding\\s+installment|สรุปยอดผ่อนชำระคงเหลือ|รายละเอียดการผ่อนชำระคงเหลือ|รายการผ่อนชำระคงเหลือ)",
           Pattern.CASE_INSENSITIVE);
 
   static boolean isInterestExamplePage(String text) {
@@ -493,22 +570,22 @@ public class Rules {
 
   private static final Pattern SUMMARY_NOISE =
       Pattern.compile(
-          "(?:previous\\s*balance|new\\s*balance|total\\s*(?:balance|due|amount|payment|spending|purchases|charges|credit)|minimum\\s*(?:payment|due)|credit\\s*limit|available\\s*credit|statement\\s*date|payment\\s*due|reward\\s*points?|point\\s*balance|sub\\s*-?\\s*total|ยอดยกมา|ยอดเรียกเก็บรอบที่แล้ว|สรุปยอดรอบนี้|ยอดค้างชำระ|ยอดชำระขั้นต่ำ|ยอดรวมทั้งสิ้น|ยอดเงินที่ยังไม่ถึงกำหนดชำระ|ยอดเงินเรียกเก็บเดือนนี้|รวมยอด|วงเงินบัตร|วงเงินคงเหลือ|คะแนนสะสม|วันสรุปยอด|วันครบกำหนด|^\\s*(?:สินเชื่อผ่อนชำระ|สินเชื่อบุคคล|personal\\s*loan|ค่างวด)\\s*$)",
+          "(?:previous\\s*balance|new\\s*balance|total\\s*(?:balance|due|amount|payment|spending|purchases|charges|credit|for\\s*card)|minimum\\s*(?:payment|due)|credit\\s*limit|available\\s*credit|statement\\s*date|payment\\s*due|reward\\s*points?|point\\s*balance|sub\\s*-?\\s*total|installment\\s*summary|unbilled\\s*installment|outstanding\\s*installment|ยอดยกมา|ยอดเรียกเก็บรอบที่แล้ว|สรุปยอดรอบนี้|ยอดค้างชำระ|ยอดชำระขั้นต่ำ|ยอดรวมทั้งสิ้น|ยอดรวมบัตร|รวมยอดบัตร|ยอดเงินที่ยังไม่ถึงกำหนดชำระ|ยอดเงินเรียกเก็บเดือนนี้|สรุปยอดผ่อนชำระคงเหลือ|รวมยอด|วงเงินบัตร|วงเงินคงเหลือ|คะแนนสะสม|วันสรุปยอด|วันครบกำหนด|^\\s*(?:สินเชื่อผ่อนชำระ|สินเชื่อบุคคล|personal\\s*loan|ค่างวด)\\s*$)",
           Pattern.CASE_INSENSITIVE);
 
   private static final Pattern PAYMENT_LINE =
       Pattern.compile(
-          "(?:^payment\\b|payment\\s*received|payment\\s*-\\s*(?:thank|ktb|kbank|ttb|scb|bbl|bay|krungsri|promptpay|internet|mobile|online|app|bank|counter)|direct\\s*debit|auto\\s*pay(?:ment)?|kplus\\s*payment|k-?bank\\s*payment|ktc\\s*payment|bill\\s*payment\\s*received|online\\s*payment\\s*thank|ชำระ(?:เงิน|ค่าบัตร|ยอด)|หักบัญชีอัตโนมัติ|รับชำระ)",
+          "(?:^payment\\b|payment\\s*received|payment\\s*-\\s*(?:thank|ktb|kbank|ttb|scb|cardx|bbl|bay|krungsri|uob|promptpay|internet|mobile|online|app|bank|counter)|direct\\s*debit|auto\\s*pay(?:ment)?|kplus\\s*payment|k-?bank\\s*payment|ktc\\s*payment|scb\\s*payment|cardx\\s*payment|uob\\s*payment|bbl\\s*payment|bill\\s*payment\\s*received|online\\s*payment\\s*thank|ชำระ(?:เงิน|ค่าบัตร|ยอด)|หักบัญชีอัตโนมัติ|รับชำระ)",
           Pattern.CASE_INSENSITIVE);
 
   private static final Pattern CONVERT_REVERSAL =
       Pattern.compile(
-          "(?:smart\\s*pay|so\\s*goood|flexi|u\\s*plan|installment\\s*plan|ipp\\s*convert|transfer\\s*to\\s*ipp|convert(?:ed)?\\s*to\\s*(?:ipp|inst)|reversal|cancel\\s*plan|แบ่งจ่าย|ผ่อนชำระ\\s*0%)",
+          "(?:smart\\s*pay|so\\s*goood|flexi|u\\s*plan|deejung|be\\s*smart|uob\\s*ipp|installment\\s*plan|ipp\\s*convert|transfer\\s*to\\s*ipp|convert(?:ed)?\\s*to\\s*(?:ipp|inst)|reversal|cancel\\s*plan|ดีจังแบ่งจ่าย|แบ่งจ่าย|ผ่อนชำระ\\s*0%)",
           Pattern.CASE_INSENSITIVE);
 
   private static final Pattern INST_EXPLICIT =
       Pattern.compile(
-          "(?:ipp|inst(?:allment)?|term|smart\\s*pay|so\\s*goood|flexi|u\\s*plan|pay\\s*plan|งวด(?:ที่)?)[^\\d]{0,6}0{0,2}(\\d{1,2})\\s*/\\s*0{0,2}(\\d{1,2})",
+          "(?:ipp|inst(?:allment)?|term|smart\\s*pay|so\\s*goood|flexi|u\\s*plan|deejung|be\\s*smart|pay\\s*plan|ดีจังแบ่งจ่าย|งวด(?:ที่)?)[^\\d]{0,6}0{0,2}(\\d{1,2})\\s*/\\s*0{0,2}(\\d{1,2})",
           Pattern.CASE_INSENSITIVE);
 
   private static final Pattern INST_PAREN =
@@ -618,6 +695,25 @@ public class Rules {
         || low.contains("central the 1")
         || low.contains("lotus's money")
         || low.contains("kcc")) return "Krungsri";
+    if (low.contains("cardx")
+        || low.contains("คาร์ดเอกซ์")
+        || low.contains("คาร์ด เอกซ์")
+        || low.contains("ดีจังแบ่งจ่าย")
+        || low.contains("deejung")
+        || low.contains("scb prime")
+        || low.contains("scb first")
+        || low.contains("up2me")
+        || low.contains("ไทยพาณิชย์")) return "CardX";
+    if (low.contains("bangkok bank")
+        || low.contains("ธนาคารกรุงเทพ")
+        || low.contains("bualuang")
+        || low.contains("บัวหลวง")
+        || low.contains("be smart")) return "BBL";
+    if (low.contains("united overseas bank")
+        || low.contains("ธนาคารยูโอบี")
+        || low.contains("ยูโอบี")
+        || low.contains("uob")
+        || low.contains("tmrw")) return "UOB";
     String b = Rules.bank(head);
     return b.isEmpty() ? "" : b;
   }
@@ -808,6 +904,7 @@ public class Rules {
     for (int i = 0; i < lines.length; i++) {
       String line = lines[i].trim().replaceAll("\\s+", " ");
       if (!line.contains("สแกน") && INTEREST_EXAMPLE_MARKER.matcher(line).find()) break;
+      if (TRAILING_SUMMARY_SECTION.matcher(line).find()) break;
       if (line.length() < 8) continue;
       String[] firstDate = extractLeadingDate(line, stmtYear);
       if (firstDate == null) continue;
@@ -860,7 +957,6 @@ public class Rules {
       if (cents <= 0) continue;
 
       String desc = rest.substring(0, am.start()).trim();
-      // Remove optional secondary FX amount token like "USD 12.00" or "JPY 2,500" only if description remains meaningful.
       if (desc.isEmpty() || isSummaryNoise(desc)) continue;
 
       // Peek at the next line for wrapped installment tag (e.g. "IPP 01/10" or "งวดที่ 1/6") when it has no date/amount.
@@ -915,17 +1011,401 @@ public class Rules {
     return out;
   }
 
-  static List<LoanInstallmentRef> extractLoanInstallmentRows(String rawText, int fallbackYear) {
-    List<LoanInstallmentRef> refs = new ArrayList<>();
-    if (rawText == null || rawText.trim().isEmpty()) return refs;
+  private static final Pattern PURE_AMT_CELL =
+      Pattern.compile(
+          "^\\s*(?:(CR)\\s*)?(?:(\\()\\s*|([-+\\u2212\\u2013])\\s*)?(\\d{1,3}(?:,\\d{3})*\\.\\d{2}|\\d+\\.\\d{2})(?:\\s*(\\))|\\s*(CR|[-\\u2212\\u2013]))?\\s*$",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern PURE_DATE_CELL =
+      Pattern.compile(
+          "^\\s*(?:(\\d{1,2})[/-](\\d{1,2})(?:[/-](\\d{2,4}))?|(\\d{1,2})\\s+([A-Za-z]{3,9}|[ก-๙.]{2,12})(?:\\s*(\\d{2,4}))?)\\s*$",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern PURE_INST_CELL =
+      Pattern.compile("^\\s*0{0,2}(\\d{1,2})\\s*/\\s*0{0,2}(\\d{1,2})\\s*$");
+
+  private static final Pattern FX_CELL =
+      Pattern.compile(
+          "^\\s*(?:USD|EUR|GBP|JPY|SGD|HKD|CNY|AUD|KRW|TWD|MYR|CHF|CAD|NZD)\\s+[\\d,]+(?:\\.\\d{1,2})?\\s*$",
+          Pattern.CASE_INSENSITIVE);
+
+  private static long[] parseAmountCell(String cell) {
+    if (cell == null) return null;
+    Matcher m = PURE_AMT_CELL.matcher(cell.trim());
+    if (!m.matches()) return null;
+    boolean isNeg =
+        m.group(1) != null
+            || (m.group(2) != null && m.group(5) != null)
+            || ("-".equals(m.group(3)) || "\u2212".equals(m.group(3)) || "\u2013".equals(m.group(3)))
+            || m.group(6) != null;
+    try {
+      long cents = new BigDecimal(m.group(4).replace(",", "")).movePointRight(2).longValueExact();
+      return new long[] {cents, isNeg ? 1L : 0L};
+    } catch (Exception ignored) {
+      return null;
+    }
+  }
+
+  private static String parseDateCell(String cell, int fallbackYear) {
+    if (cell == null) return "";
+    String trimmed = cell.trim();
+    if (!PURE_DATE_CELL.matcher(trimmed).matches()) return "";
+    String[] res = extractLeadingDate(trimmed + " x", fallbackYear);
+    return res != null ? res[0] : "";
+  }
+
+  /**
+   * Column-aware parser for " | "-delimited table rows generated by coordinate-based PDF extraction
+   * (PdfVault.CoordinateTableStripper). Distinguishes THB amount columns from FX columns, Debit vs
+   * Credit columns, and Remaining Principal vs Minimum Amount Due on Personal Loan tables.
+   */
+  static List<Item> parseStructuredTable(String structuredText, String fileName, int fallbackYear) {
+    List<Item> out = new ArrayList<>();
+    if (structuredText == null || !structuredText.contains("|")) return out;
+    String issuer = detectCardIssuer(structuredText, fileName);
+    String bank = issuerToBank(issuer);
     int stmtYear = fallbackYear;
-    String billingDate = Rules.date(rawText.length() > 2500 ? rawText.substring(0, 2500) : rawText);
+    String billingDate =
+        Rules.date(structuredText.length() > 2500 ? structuredText.substring(0, 2500) : structuredText);
     if (!billingDate.isEmpty()) {
       try {
         stmtYear = LocalDate.parse(billingDate).getYear();
       } catch (Exception ignored) {
       }
     }
+
+    String[] lines = structuredText.replace("\r", "").split("\n");
+    int creditColIdx = -1;
+    int debitColIdx = -1;
+    int thbColIdx = -1;
+    boolean inLoanTable = false;
+
+    for (int i = 0; i < lines.length; i++) {
+      String line = lines[i].trim();
+      if (line.isEmpty()) continue;
+      if (!line.contains("สแกน") && INTEREST_EXAMPLE_MARKER.matcher(line).find()) break;
+      if (TRAILING_SUMMARY_SECTION.matcher(line).find()) break;
+      if (!line.contains("|")) continue;
+
+      String[] cells = line.split("\\s*\\|\\s*");
+      if (cells.length < 2) continue;
+
+      // Detect header rows to map explicit column semantics.
+      String lowLine = line.toLowerCase(Locale.ROOT);
+      if ((lowLine.contains("เงินต้นคงค้าง") || lowLine.contains("remaining principal"))
+          && (lowLine.contains("ยอดขั้นต่ำ")
+              || lowLine.contains("minimum")
+              || lowLine.contains("งวดที่เรียกเก็บ"))) {
+        inLoanTable = true;
+        continue;
+      }
+      if ((lowLine.contains("วันที่") || lowLine.contains("date"))
+          && (lowLine.contains("รายการ") || lowLine.contains("description"))) {
+        inLoanTable = false;
+        creditColIdx = -1;
+        debitColIdx = -1;
+        thbColIdx = -1;
+        for (int c = 0; c < cells.length; c++) {
+          String lc = cells[c].toLowerCase(Locale.ROOT);
+          if (lc.contains("credit") || lc.contains("เครดิต")) creditColIdx = c;
+          else if (lc.contains("debit") || lc.contains("เดบิต")) debitColIdx = c;
+          else if (lc.contains("thb")
+              || lc.contains("baht")
+              || lc.contains("บาท")
+              || lc.contains("amount")
+              || lc.contains("จำนวนเงิน")) thbColIdx = c;
+        }
+        continue;
+      }
+      if (inLoanTable) continue; // Handled cleanly by structured loan installment extractor below.
+
+      // Parse standard multi-column credit card row starting with a date cell.
+      String transDate = parseDateCell(cells[0], stmtYear);
+      int descStart = 1;
+      if (transDate.isEmpty()) {
+        // Sometimes date + description are merged in cell 0 when horizontal gap is small.
+        String[] fd = extractLeadingDate(cells[0], stmtYear);
+        if (fd == null) continue;
+        transDate = fd[0];
+        String rest0 = fd[1];
+        String[] sd = extractLeadingDate(rest0, stmtYear);
+        if (sd != null) rest0 = sd[1];
+        cells[0] = rest0;
+        descStart = 0;
+      } else if (cells.length >= 3 && !parseDateCell(cells[1], stmtYear).isEmpty()) {
+        descStart = 2; // Skip Posting Date column.
+      }
+
+      // Pick the THB amount column (prefer explicit column index, else rightmost pure amount cell).
+      int amtCol = -1;
+      long[] parsedAmt = null;
+      boolean fromCreditCol = false;
+      if (creditColIdx >= descStart && creditColIdx < cells.length) {
+        long[] ca = parseAmountCell(cells[creditColIdx]);
+        if (ca != null && ca[0] > 0) {
+          amtCol = creditColIdx;
+          parsedAmt = ca;
+          fromCreditCol = true;
+        }
+      }
+      if (parsedAmt == null && debitColIdx >= descStart && debitColIdx < cells.length) {
+        long[] da = parseAmountCell(cells[debitColIdx]);
+        if (da != null && da[0] > 0) {
+          amtCol = debitColIdx;
+          parsedAmt = da;
+        }
+      }
+      if (parsedAmt == null && thbColIdx >= descStart && thbColIdx < cells.length) {
+        long[] ta = parseAmountCell(cells[thbColIdx]);
+        if (ta != null && ta[0] > 0) {
+          amtCol = thbColIdx;
+          parsedAmt = ta;
+        }
+      }
+      if (parsedAmt == null) {
+        for (int c = cells.length - 1; c >= descStart; c--) {
+          if (FX_CELL.matcher(cells[c]).matches()) continue;
+          long[] pa = parseAmountCell(cells[c]);
+          if (pa != null && pa[0] > 0) {
+            amtCol = c;
+            parsedAmt = pa;
+            break;
+          }
+        }
+      }
+      if (parsedAmt == null || parsedAmt[0] <= 0) continue;
+
+      StringBuilder descSb = new StringBuilder();
+      String fxTag = "";
+      for (int c = descStart; c < amtCol; c++) {
+        String cell = cells[c].trim();
+        if (cell.isEmpty()) continue;
+        if (FX_CELL.matcher(cell).matches()) {
+          fxTag = cell;
+          continue;
+        }
+        if (descSb.length() > 0) descSb.append(' ');
+        descSb.append(cell);
+      }
+      String desc = descSb.toString().trim();
+      if (desc.isEmpty() || isSummaryNoise(desc)) continue;
+      if (!fxTag.isEmpty() && !desc.contains(fxTag)) desc = desc + " (" + fxTag + ")";
+
+      // Peek next line for wrapped installment tag (no leading date, no amount).
+      if (i + 1 < lines.length) {
+        String peek = lines[i + 1].trim().replaceAll("\\s*\\|\\s*", " ");
+        if (!peek.isEmpty()
+            && extractLeadingDate(peek, stmtYear) == null
+            && !TRAILING_AMT.matcher(peek).find()
+            && parseInstallment(peek) != null) {
+          desc = desc + " " + peek;
+          i++;
+        }
+      }
+
+      boolean isCredit = fromCreditCol || parsedAmt[1] == 1L;
+      boolean isPayment = isPaymentLine(desc);
+      int[] inst = parseInstallment(desc);
+      out.add(
+          new Item(
+              transDate,
+              desc,
+              parsedAmt[0],
+              bank,
+              issuer,
+              "",
+              isCredit,
+              isPayment,
+              inst != null ? inst[0] : 0,
+              inst != null ? inst[1] : 0));
+    }
+
+    // Add Personal Loan / First Choice installment rows extracted from structured columns.
+    for (LoanInstallmentRef ref : extractLoanInstallmentRows("", structuredText, fallbackYear)) {
+      String itemDate =
+          !ref.billingDate.isEmpty()
+              ? ref.billingDate
+              : (!ref.approvalDate.isEmpty() ? ref.approvalDate : LocalDate.now().toString());
+      out.add(
+          new Item(
+              itemDate,
+              ref.description,
+              ref.dueCents,
+              bank,
+              issuer,
+              "",
+              false,
+              false,
+              ref.instCur,
+              ref.instTotal));
+    }
+    return out;
+  }
+
+  /**
+   * Combined offline parser that prefers coordinate-extracted structured table rows when available
+   * and falls back to flat text parsing when needed.
+   */
+  static List<Item> parseOfflineCombined(
+      String rawText, String structuredText, String fileName, int fallbackYear) {
+    List<Item> fromTable = parseStructuredTable(structuredText, fileName, fallbackYear);
+    List<Item> fromFlat = parseOfflineText(rawText, fileName, fallbackYear);
+    if (fromTable.isEmpty()) return fromFlat;
+    if (fromFlat.isEmpty()) return fromTable;
+    // Prefer structured table when it captures at least as many rows (or when checksum matches better).
+    StatementTotals totals = extractStatementTotals(rawText, structuredText);
+    if (totals.hasAnyTarget()) {
+      ChecksumReport rTable = verifyChecksum(fromTable, totals);
+      ChecksumReport rFlat = verifyChecksum(fromFlat, totals);
+      if (rTable.isMatched() && !rFlat.isMatched()) return fromTable;
+      if (rFlat.isMatched() && !rTable.isMatched()) return fromFlat;
+      if (rTable.isAvailable() && rFlat.isAvailable()) {
+        return Math.abs(rTable.diffCents) <= Math.abs(rFlat.diffCents) ? fromTable : fromFlat;
+      }
+    }
+    return fromTable.size() >= fromFlat.size() ? fromTable : fromFlat;
+  }
+
+  static List<LoanInstallmentRef> extractLoanInstallmentRows(String rawText, int fallbackYear) {
+    return extractLoanInstallmentRows(rawText, "", fallbackYear);
+  }
+
+  static List<LoanInstallmentRef> extractLoanInstallmentRows(
+      String rawText, String structuredText, int fallbackYear) {
+    List<LoanInstallmentRef> refs = new ArrayList<>();
+    String basis =
+        (structuredText != null && structuredText.contains("|")) ? structuredText : rawText;
+    if (basis == null || basis.trim().isEmpty()) return refs;
+    int stmtYear = fallbackYear;
+    String headSource = (rawText != null && !rawText.isEmpty()) ? rawText : basis;
+    String billingDate =
+        Rules.date(headSource.length() > 2500 ? headSource.substring(0, 2500) : headSource);
+    if (!billingDate.isEmpty()) {
+      try {
+        stmtYear = LocalDate.parse(billingDate).getYear();
+      } catch (Exception ignored) {
+      }
+    }
+
+    // Pass A: Coordinate-extracted " | "-delimited Personal Loan / Installment rows.
+    if (structuredText != null && structuredText.contains("|")) {
+      String[] slines = structuredText.replace("\r", "").split("\n");
+      int dueColHint = -1;
+      int instColHint = -1;
+      for (int i = 0; i < slines.length; i++) {
+        String line = slines[i].trim();
+        if (line.isEmpty()) continue;
+        if (!line.contains("สแกน") && INTEREST_EXAMPLE_MARKER.matcher(line).find()) break;
+        if (!line.contains("|")) continue;
+        String[] cells = line.split("\\s*\\|\\s*");
+        String low = line.toLowerCase(Locale.ROOT);
+        if ((low.contains("เงินต้นคงค้าง") || low.contains("remaining principal"))
+            && (low.contains("ยอดขั้นต่ำ")
+                || low.contains("minimum")
+                || low.contains("งวดที่เรียกเก็บ"))) {
+          dueColHint = -1;
+          instColHint = -1;
+          for (int c = 0; c < cells.length; c++) {
+            String lc = cells[c].toLowerCase(Locale.ROOT);
+            if (lc.contains("งวดที่เรียกเก็บ") || lc.contains("installment")) instColHint = c;
+            if (lc.contains("ยอดขั้นต่ำ") || lc.contains("minimum")) dueColHint = c;
+          }
+          continue;
+        }
+        if (cells.length < 4) continue;
+        int instCol = -1;
+        int instCur = 0, instTotal = 0;
+        if (instColHint >= 1 && instColHint < cells.length) {
+          Matcher im = PURE_INST_CELL.matcher(cells[instColHint]);
+          if (im.matches()) {
+            instCol = instColHint;
+            instCur = Integer.parseInt(im.group(1));
+            instTotal = Integer.parseInt(im.group(2));
+          }
+        }
+        if (instCol < 0) {
+          for (int c = cells.length - 1; c >= 1; c--) {
+            Matcher im = PURE_INST_CELL.matcher(cells[c]);
+            if (im.matches()) {
+              instCol = c;
+              instCur = Integer.parseInt(im.group(1));
+              instTotal = Integer.parseInt(im.group(2));
+              break;
+            }
+          }
+        }
+        if (instCol < 0 || instCur < 1 || instTotal < 2 || instCur > instTotal || instTotal > 60)
+          continue;
+
+        // Remaining Principal is the first numeric cell before instCol; Due is the numeric cell after instCol (or dueColHint).
+        long remainingCents = 0;
+        int firstNumCol = -1;
+        for (int c = 1; c < instCol; c++) {
+          long[] pa = parseAmountCell(cells[c]);
+          if (pa != null && pa[0] > 0) {
+            remainingCents = pa[0];
+            firstNumCol = c;
+            break;
+          }
+        }
+        long dueCents = 0;
+        if (dueColHint > instCol && dueColHint < cells.length) {
+          long[] da = parseAmountCell(cells[dueColHint]);
+          if (da != null && da[0] > 0) dueCents = da[0];
+        }
+        if (dueCents <= 0) {
+          for (int c = cells.length - 1; c > instCol; c--) {
+            long[] da = parseAmountCell(cells[c]);
+            if (da != null && da[0] > 0) {
+              dueCents = da[0];
+              break;
+            }
+          }
+        }
+        if (dueCents <= 0 || firstNumCol <= 0) continue;
+
+        StringBuilder descSb = new StringBuilder();
+        for (int c = 0; c < firstNumCol; c++) {
+          String part = cells[c].trim();
+          if (!part.isEmpty()) {
+            if (descSb.length() > 0) descSb.append(' ');
+            descSb.append(part);
+          }
+        }
+        String rawDesc = descSb.toString().trim();
+        if (rawDesc.isEmpty() || isSummaryNoise(rawDesc)) continue;
+
+        String approvalDate = "";
+        String approvalRaw = "";
+        for (int p = i + 1; p < Math.min(slines.length, i + 4); p++) {
+          String peek = slines[p].trim().replaceAll("\\s*\\|\\s*", " ");
+          if (peek.isEmpty()) continue;
+          if (PURE_INST_CELL.matcher(peek).find() || isSummaryNoise(peek)) break;
+          Matcher adm = APPROVAL_DATE.matcher(peek);
+          if (adm.find()) {
+            int d = Integer.parseInt(adm.group(1));
+            int mo = Integer.parseInt(adm.group(2));
+            int y = normalizeYear(Integer.parseInt(adm.group(3)), stmtYear);
+            approvalRaw = adm.group(1) + "/" + adm.group(2) + "/" + adm.group(3);
+            try {
+              approvalDate = LocalDate.of(y, mo, d).toString();
+            } catch (Exception ignored) {
+            }
+          }
+          long khaa = parseInstallmentDueFromText(peek);
+          if (khaa > 0) dueCents = khaa;
+        }
+        String fullDesc =
+            !approvalRaw.isEmpty() ? rawDesc + " (อนุมัติ " + approvalRaw + ")" : rawDesc;
+        refs.add(
+            new LoanInstallmentRef(
+                fullDesc, approvalDate, billingDate, remainingCents, dueCents, instCur, instTotal));
+      }
+      if (!refs.isEmpty()) return refs;
+    }
+
+    // Pass B: Flat text fallback regex for Personal Loan / First Choice tables.
+    if (rawText == null || rawText.trim().isEmpty()) return refs;
     String[] lines = rawText.replace("\r", "").split("\n");
     for (int i = 0; i < lines.length; i++) {
       String line = lines[i].trim().replaceAll("\\s+", " ");
@@ -939,7 +1419,8 @@ public class Rules {
       if (instCur < 1 || instTotal < 2 || instCur > instTotal || instTotal > 60) continue;
       long remainingCents, dueCents;
       try {
-        remainingCents = new BigDecimal(lm.group(2).replace(",", "")).movePointRight(2).longValueExact();
+        remainingCents =
+            new BigDecimal(lm.group(2).replace(",", "")).movePointRight(2).longValueExact();
         dueCents = new BigDecimal(lm.group(5).replace(",", "")).movePointRight(2).longValueExact();
       } catch (Exception ignored) {
         continue;
@@ -973,6 +1454,253 @@ public class Rules {
               fullDesc, approvalDate, billingDate, remainingCents, dueCents, instCur, instTotal));
     }
     return refs;
+  }
+
+  private static final Pattern SUMMARY_PREV_LABEL =
+      Pattern.compile(
+          "(?:previous\\s*balance|ยอดเรียกเก็บรอบที่แล้ว|ยอดยกมา|ยอดค้างชำระรอบก่อน)",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern SUMMARY_PAY_LABEL =
+      Pattern.compile(
+          "(?:payments?\\s*(?:/\\s*credits?)?|total\\s*payments?|ยอดชำระเงิน|ยอดชำระแล้ว|ยอดชำระคืน)",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern SUMMARY_NEW_CHARGES_LABEL =
+      Pattern.compile(
+          "(?:(?:total\\s*)?new\\s*charges?|total\\s*(?:spending|purchases)|current\\s*charges?|ยอดใช้จ่ายรอบนี้|ยอดใช้จ่ายใหม่|รายการใช้จ่ายรอบนี้|ยอดซื้อสินค้า(?:และบริการ)?)",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern SUMMARY_NEW_BAL_LABEL =
+      Pattern.compile(
+          "(?:new\\s*balance|total\\s*amount\\s*due|statement\\s*balance|สรุปยอดรอบนี้|ยอดเรียกเก็บเดือนนี้|ยอดเงินเรียกเก็บเดือนนี้และยอดค้างชำระ|ยอดรวมที่ต้องชำระ|ยอดชำระเต็มจำนวน)",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern SUMMARY_FALLBACK_BAL_LABEL =
+      Pattern.compile(
+          "(?:total\\s*balance|current\\s*balance|ยอดรวมทั้งสิ้น)",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern ANY_AMOUNT_TOKEN =
+      Pattern.compile(
+          "(?:[-+\\u2212\\u2013]\\s*)?(\\d{1,3}(?:,\\d{3})*\\.\\d{2}|\\d+\\.\\d{2})(?:\\s*CR)?",
+          Pattern.CASE_INSENSITIVE);
+
+  private static long extractAmountAfter(String text, int startIdx) {
+    if (text == null || startIdx < 0 || startIdx >= text.length()) return 0;
+    Matcher m = ANY_AMOUNT_TOKEN.matcher(text.substring(startIdx));
+    if (!m.find()) return 0;
+    try {
+      return new BigDecimal(m.group(1).replace(",", "")).movePointRight(2).longValueExact();
+    } catch (Exception ignored) {
+      return 0;
+    }
+  }
+
+  /**
+   * Extracts statement-level summary totals (Previous Balance, Payments, New Charges, Statement
+   * Balance / Amount Due) from both coordinate-aligned summary boxes and inline text lines.
+   */
+  static StatementTotals extractStatementTotals(String rawText, String structuredText) {
+    StatementTotals totals = new StatementTotals();
+    long fallbackBal = 0;
+    // Pass 1: Horizontal multi-column summary boxes in structuredText (header row + numeric row).
+    if (structuredText != null && structuredText.contains("|")) {
+      String[] slines = structuredText.replace("\r", "").split("\n");
+      for (int i = 0; i < slines.length; i++) {
+        String line = slines[i].trim();
+        if (!line.contains("สแกน") && INTEREST_EXAMPLE_MARKER.matcher(line).find()) break;
+        if (!line.contains("|")) continue;
+        String[] hCells = line.split("\\s*\\|\\s*");
+        boolean hasSummaryHdr = false;
+        for (String hc : hCells) {
+          if (SUMMARY_PREV_LABEL.matcher(hc).find()
+              || SUMMARY_NEW_CHARGES_LABEL.matcher(hc).find()
+              || SUMMARY_NEW_BAL_LABEL.matcher(hc).find()
+              || SUMMARY_FALLBACK_BAL_LABEL.matcher(hc).find()) {
+            hasSummaryHdr = true;
+            break;
+          }
+        }
+        if (!hasSummaryHdr) continue;
+        // Check if values are on the immediately following 1..2 pipe-delimited rows.
+        for (int p = i + 1; p < Math.min(slines.length, i + 3); p++) {
+          String next = slines[p].trim();
+          if (!next.contains("|")) continue;
+          String[] vCells = next.split("\\s*\\|\\s*");
+          int numCells = 0;
+          for (String vc : vCells) if (parseAmountCell(vc) != null) numCells++;
+          if (numCells < 2) continue;
+          if (vCells.length == hCells.length) {
+            for (int c = 0; c < hCells.length; c++) {
+              long[] amt = parseAmountCell(vCells[c]);
+              if (amt == null || amt[0] <= 0) continue;
+              String hc = hCells[c];
+              if (totals.previousBalanceCents <= 0 && SUMMARY_PREV_LABEL.matcher(hc).find())
+                totals.previousBalanceCents = amt[0];
+              else if (totals.paymentsCreditsCents <= 0 && SUMMARY_PAY_LABEL.matcher(hc).find())
+                totals.paymentsCreditsCents = amt[0];
+              else if (totals.newChargesCents <= 0
+                  && SUMMARY_NEW_CHARGES_LABEL.matcher(hc).find())
+                totals.newChargesCents = amt[0];
+              else if (totals.statementBalanceCents <= 0
+                  && SUMMARY_NEW_BAL_LABEL.matcher(hc).find())
+                totals.statementBalanceCents = amt[0];
+              else if (fallbackBal <= 0 && SUMMARY_FALLBACK_BAL_LABEL.matcher(hc).find())
+                fallbackBal = amt[0];
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    // Pass 2: Same-line "Label ... Amount" scan on flat/structured text (ignoring BoT example pages).
+    String scanText = (rawText != null && !rawText.isEmpty()) ? rawText : structuredText;
+    if (scanText != null && !scanText.trim().isEmpty()) {
+      String[] lines = scanText.replace("\r", "").split("\n");
+      for (String rawLine : lines) {
+        String line = rawLine.trim().replaceAll("\\s+", " ");
+        if (!line.contains("สแกน") && INTEREST_EXAMPLE_MARKER.matcher(line).find()) break;
+        if (line.length() < 6) continue;
+
+        if (totals.previousBalanceCents <= 0) {
+          Matcher m = SUMMARY_PREV_LABEL.matcher(line);
+          if (m.find()) {
+            long v = extractAmountAfter(line, m.end());
+            if (v > 0) totals.previousBalanceCents = v;
+          }
+        }
+        if (totals.paymentsCreditsCents <= 0) {
+          Matcher m = SUMMARY_PAY_LABEL.matcher(line);
+          if (m.find()) {
+            long v = extractAmountAfter(line, m.end());
+            if (v > 0) totals.paymentsCreditsCents = v;
+          }
+        }
+        if (totals.newChargesCents <= 0) {
+          Matcher m = SUMMARY_NEW_CHARGES_LABEL.matcher(line);
+          if (m.find()) {
+            long v = extractAmountAfter(line, m.end());
+            if (v > 0) totals.newChargesCents = v;
+          }
+        }
+        if (totals.statementBalanceCents <= 0) {
+          Matcher m = SUMMARY_NEW_BAL_LABEL.matcher(line);
+          if (m.find()) {
+            long v = extractAmountAfter(line, m.end());
+            if (v > 0) totals.statementBalanceCents = v;
+          }
+        }
+        if (fallbackBal <= 0) {
+          Matcher m = SUMMARY_FALLBACK_BAL_LABEL.matcher(line);
+          if (m.find()) {
+            long v = extractAmountAfter(line, m.end());
+            if (v > 0) fallbackBal = v;
+          }
+        }
+      }
+    }
+    if (totals.statementBalanceCents <= 0 && fallbackBal > 0) {
+      totals.statementBalanceCents = fallbackBal;
+    }
+    return totals;
+  }
+
+  /**
+   * Mathematical checksum gate: verifies whether extracted charges/credits reconcile against the
+   * statement summary total (exact match within ±1 satang).
+   */
+  static ChecksumReport verifyChecksum(List<Item> rawItems, StatementTotals totals) {
+    if (totals == null || !totals.hasAnyTarget()) {
+      return new ChecksumReport(ChecksumReport.STATUS_UNAVAILABLE, 0, 0, 0, "", "");
+    }
+    long debits = 0, refunds = 0, payments = 0;
+    if (rawItems != null) {
+      for (Item it : rawItems) {
+        if (it.isPayment) payments += it.cents;
+        else if (it.isCredit) refunds += it.cents;
+        else debits += it.cents;
+      }
+    }
+    long netCharges = debits - refunds;
+    return evaluateChecksum(netCharges, payments, totals);
+  }
+
+  static ChecksumReport recalculateChecksumFromMatches(
+      List<MatchResult> results, StatementTotals totals, ChecksumReport base) {
+    if (totals == null || !totals.hasAnyTarget()) {
+      return base != null
+          ? base
+          : new ChecksumReport(ChecksumReport.STATUS_UNAVAILABLE, 0, 0, 0, "", "");
+    }
+    long debits = 0, refunds = 0, payments = 0;
+    if (results != null) {
+      for (MatchResult mr : results) {
+        if (mr == null || mr.item == null) continue;
+        if (mr.item.isPayment) payments += mr.item.cents;
+        else if (mr.item.isCredit) refunds += mr.item.cents;
+        else debits += mr.item.cents;
+      }
+    }
+    ChecksumReport rep = evaluateChecksum(debits - refunds, payments, totals);
+    if (base != null && base.selfCorrected) rep.selfCorrected = true;
+    return rep;
+  }
+
+  private static ChecksumReport evaluateChecksum(
+      long netCharges, long extractedPayments, StatementTotals totals) {
+    ChecksumReport best = null;
+    // Candidate 1: Explicit New Charges / Total Spending this cycle.
+    if (totals.newChargesCents > 0) {
+      long diff = netCharges - totals.newChargesCents;
+      String st = Math.abs(diff) <= 1 ? ChecksumReport.STATUS_MATCHED : ChecksumReport.STATUS_MISMATCH;
+      best =
+          new ChecksumReport(
+              st, totals.newChargesCents, netCharges, diff, "ยอดใช้จ่ายรอบนี้", "New charges");
+      if (best.isMatched()) return best;
+    }
+
+    // Candidate 2: Statement Balance / Total Amount Due (with Previous Balance roll-forward check).
+    if (totals.statementBalanceCents > 0) {
+      long paid = extractedPayments > 0 ? extractedPayments : totals.paymentsCreditsCents;
+      long expectedNet;
+      String lblTh, lblEn;
+      if (totals.previousBalanceCents <= 0 || Math.abs(totals.previousBalanceCents - paid) <= 1) {
+        expectedNet = totals.statementBalanceCents;
+        lblTh = "ยอดสรุปในบิล";
+        lblEn = "Statement total";
+      } else if (paid > 0) {
+        expectedNet = totals.statementBalanceCents - totals.previousBalanceCents + paid;
+        lblTh = "ยอดรวมตามบิล";
+        lblEn = "Statement balance";
+      } else {
+        long directDiff = Math.abs(netCharges - totals.statementBalanceCents);
+        long carryExpected = totals.statementBalanceCents - totals.previousBalanceCents;
+        long carryDiff = Math.abs(netCharges - carryExpected);
+        if (carryExpected > 0 && carryDiff < directDiff) {
+          expectedNet = carryExpected;
+          lblTh = "ยอดรวมตามบิล";
+          lblEn = "Statement balance";
+        } else {
+          expectedNet = totals.statementBalanceCents;
+          lblTh = "ยอดสรุปในบิล";
+          lblEn = "Statement total";
+        }
+      }
+      if (expectedNet > 0) {
+        long diff = netCharges - expectedNet;
+        String st =
+            Math.abs(diff) <= 1 ? ChecksumReport.STATUS_MATCHED : ChecksumReport.STATUS_MISMATCH;
+        ChecksumReport cand = new ChecksumReport(st, expectedNet, netCharges, diff, lblTh, lblEn);
+        if (cand.isMatched()) return cand;
+        if (best == null || Math.abs(cand.diffCents) < Math.abs(best.diffCents)) best = cand;
+      }
+    }
+
+    return best != null
+        ? best
+        : new ChecksumReport(ChecksumReport.STATUS_UNAVAILABLE, 0, netCharges, 0, "", "");
   }
 
   static LoanInstallmentRef matchLoanInstallmentRef(

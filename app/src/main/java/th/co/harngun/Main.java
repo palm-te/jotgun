@@ -912,22 +912,47 @@ public class Main extends Activity {
     }
     updateNavLabels();
     setContentView(root);
-    if (Intent.ACTION_VIEW.equals(getIntent().getAction())) {
-      Uri uri = getIntent().getData();
-      String mime = getIntent().getType();
-      getIntent().setData(null);
-      if (uri != null && "content".equals(uri.getScheme()) && isPdfUri(uri, mime)) {
+    handleIncomingIntent(getIntent());
+  }
+
+  @Override
+  protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    if (intent == null) return;
+    setIntent(intent);
+    handleIncomingIntent(intent);
+  }
+
+  void handleIncomingIntent(Intent intent) {
+    if (intent == null) return;
+    String action = intent.getAction();
+    if (Intent.ACTION_VIEW.equals(action)) {
+      Uri uri = intent.getData();
+      String mime = intent.getType();
+      intent.setData(null);
+      intent.setAction(null);
+      if (uri != null
+          && ("content".equals(uri.getScheme()) || "file".equals(uri.getScheme()))
+          && isPdfUri(uri, mime)) {
         tab = 1;
+        render();
         importPdf(uri);
       } else {
         accept(uri);
       }
+      return;
     }
-    if (Intent.ACTION_SEND.equals(getIntent().getAction())) {
-      Uri u = getIntent().getParcelableExtra(Intent.EXTRA_STREAM);
-      String mime = getIntent().getType();
-      if (u != null && "content".equals(u.getScheme())) {
+    if (Intent.ACTION_SEND.equals(action)) {
+      Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+      if (u == null && intent.getClipData() != null && intent.getClipData().getItemCount() > 0) {
+        u = intent.getClipData().getItemAt(0).getUri();
+      }
+      String mime = intent.getType();
+      intent.removeExtra(Intent.EXTRA_STREAM);
+      intent.setAction(null);
+      if (u != null && ("content".equals(u.getScheme()) || "file".equals(u.getScheme()))) {
         tab = 1;
+        render();
         if (isPdfUri(u, mime)) importPdf(u);
         else scan(u);
       }
@@ -2408,8 +2433,8 @@ public class Main extends Activity {
         muted(
             ctrl,
             t(
-                "สแกนอัลบั้มสลิปธนาคารไทยอัตโนมัติ (K PLUS, SCB, ttb, MAKE, BBL, KMA, Krungthai, MyMo, TrueMoney ฯลฯ)",
-                "Auto-scans Thai bank slip albums (K PLUS, SCB, ttb, MAKE, BBL, KMA, Krungthai, MyMo, TrueMoney, etc.)"),
+                "สแกนสลิปธนาคารไทยอัตโนมัติ หรือแชร์ PDF บิลบัตรเครดิตจากแอปธนาคาร / Gmail เข้า จดกัน ได้เลย",
+                "Auto-scans Thai bank slips, or share credit card PDFs directly from bank apps / Gmail to JotGun"),
             12);
         if (slips.contains("since")) {
           muted(
@@ -4573,6 +4598,8 @@ public class Main extends Activity {
         () -> {
           String issuer = detectedIssuerHint;
           List<Statements.Item> parsed = new ArrayList<>();
+          Statements.StatementTotals stmtTotals = null;
+          Statements.ChecksumReport checksum = null;
           boolean usedAi = false;
           String aiErr = "";
           if (aiReady) {
@@ -4582,10 +4609,13 @@ public class Main extends Activity {
                       getApplicationContext(),
                       unlocked.decryptedPdfBytes,
                       unlocked.extractedText,
+                      unlocked.structuredText,
                       fileName,
                       catsSnapshot);
               if (!sr.issuer.isEmpty()) issuer = sr.issuer;
               parsed = sr.items;
+              stmtTotals = sr.totals;
+              checksum = sr.checksum;
               usedAi = true;
             } catch (Exception ex) {
               aiErr = ex.getMessage() == null ? "AI error" : ex.getMessage();
@@ -4593,9 +4623,19 @@ public class Main extends Activity {
           }
           if (parsed.isEmpty()) {
             parsed =
-                Statements.parseOfflineText(
-                    unlocked.extractedText, fileName, LocalDate.now().getYear());
+                Statements.parseOfflineCombined(
+                    unlocked.extractedText,
+                    unlocked.structuredText,
+                    fileName,
+                    LocalDate.now().getYear());
             if (issuer.isEmpty()) issuer = Statements.detectCardIssuer(unlocked.extractedText, fileName);
+            stmtTotals =
+                Statements.extractStatementTotals(unlocked.extractedText, unlocked.structuredText);
+            checksum = Statements.verifyChecksum(parsed, stmtTotals);
+          } else if (stmtTotals == null) {
+            stmtTotals =
+                Statements.extractStatementTotals(unlocked.extractedText, unlocked.structuredText);
+            checksum = Statements.verifyChecksum(parsed, stmtTotals);
           }
           // Auto-fill category from local destination memory when empty.
           SharedPreferences gp = Groups.prefs(getApplicationContext(), initialGroupId);
@@ -4612,6 +4652,8 @@ public class Main extends Activity {
                   existingSnapshot,
                   PdfVault.importedFingerprints(getApplicationContext()),
                   PdfVault.skippedFullPlans(getApplicationContext()));
+          summary.statementTotals = stmtTotals;
+          summary.checksum = checksum;
           String finalIssuer = issuer.isEmpty() ? t("บัตรเครดิต", "Credit Card") : issuer;
           boolean finalUsedAi = usedAi;
           String finalAiErr = aiErr;
@@ -4768,6 +4810,72 @@ public class Main extends Activity {
           12);
     }
 
+    // Live Checksum Verification Banner (updates automatically when user edits amounts)
+    LinearLayout checksumBox = new LinearLayout(this);
+    checksumBox.setOrientation(LinearLayout.VERTICAL);
+    LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(-1, -2);
+    csLp.setMargins(0, dp(6), 0, dp(2));
+    cfgCard.addView(checksumBox, csLp);
+
+    Runnable renderChecksum =
+        () -> {
+          checksumBox.removeAllViews();
+          Statements.ChecksumReport rep =
+              Statements.recalculateChecksumFromMatches(
+                  summary.results, summary.statementTotals, summary.checksum);
+          if (rep == null || !rep.isAvailable()) {
+            checksumBox.setVisibility(View.GONE);
+            return;
+          }
+          checksumBox.setVisibility(View.VISIBLE);
+          checksumBox.setPadding(dp(12), dp(8), dp(12), dp(8));
+          if (rep.isMatched()) {
+            style(checksumBox, 0xffe6f4ef, 12, 0xffb7dfd2);
+            TextView title = new TextView(this);
+            title.setText(
+                t(
+                    "✓ ยอดตรงบิล 100% • " + baht(rep.expectedCents),
+                    "✓ Matches bill 100% • " + baht(rep.expectedCents)));
+            title.setTextSize(13);
+            title.setTextColor(0xff005144);
+            title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            checksumBox.addView(title, -1, -2);
+            if (rep.selfCorrected) {
+              TextView sub = new TextView(this);
+              sub.setText(
+                  t(
+                      "AI ตรวจดุลและปรับแก้ยอดให้ตรงบิลอัตโนมัติแล้ว",
+                      "AI audited and self-corrected to match statement total"));
+              sub.setTextSize(11.5f);
+              sub.setTextColor(0xff2c665a);
+              checksumBox.addView(sub, -1, -2);
+            }
+          } else {
+            style(checksumBox, 0xfffff4e5, 12, 0xfff5c994);
+            String sign = rep.diffCents >= 0 ? "+" : "-";
+            TextView title = new TextView(this);
+            title.setText(
+                t(
+                    "⚠ ยอดรวมต่างจากบิล " + sign + baht(Math.abs(rep.diffCents)),
+                    "⚠ Differs from bill by " + sign + baht(Math.abs(rep.diffCents))));
+            title.setTextSize(13);
+            title.setTextColor(0xff8c3b00);
+            title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            checksumBox.addView(title, -1, -2);
+            TextView sub = new TextView(this);
+            String lbl = t(rep.labelTh, rep.labelEn);
+            sub.setText(
+                t(
+                    "อ่านได้ " + baht(rep.actualCents) + " • " + lbl + " " + baht(rep.expectedCents)
+                        + " (แตะแก้ยอดแต่ละรายการได้)",
+                    "Extracted " + baht(rep.actualCents) + " • " + lbl + " "
+                        + baht(rep.expectedCents) + " (tap any item to edit)"));
+            sub.setTextSize(11.5f);
+            sub.setTextColor(0xff7a4419);
+            checksumBox.addView(sub, -1, -2);
+          }
+        };
+
     LinearLayout itemsContainer = new LinearLayout(this);
     itemsContainer.setOrientation(LinearLayout.VERTICAL);
     listBody.addView(itemsContainer, -1, -2);
@@ -4802,6 +4910,7 @@ public class Main extends Activity {
 
     refreshAll[0] =
         () -> {
+          renderChecksum.run();
           if (allGroups.size() > 1) {
             groupChips.removeAllViews();
             for (Groups.Entry ge : allGroups) {

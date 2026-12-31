@@ -125,27 +125,59 @@ class Gemini {
   static final class StatementResult {
     final String issuer;
     final List<Statements.Item> items;
+    final Statements.StatementTotals totals;
+    final Statements.ChecksumReport checksum;
 
-    StatementResult(String issuer, List<Statements.Item> items) {
+    StatementResult(
+        String issuer,
+        List<Statements.Item> items,
+        Statements.StatementTotals totals,
+        Statements.ChecksumReport checksum) {
       this.issuer = issuer;
       this.items = items;
+      this.totals = totals;
+      this.checksum = checksum;
     }
   }
 
+  private static long parseOptCents(JSONObject o, String key) {
+    if (o == null || !o.has(key)) return 0;
+    String raw = o.optString(key, "").replaceAll("[^0-9.,]", "").trim();
+    if (raw.isEmpty()) return 0;
+    try {
+      return Math.abs(Rules.cents(raw));
+    } catch (Exception ignored) {
+      return 0;
+    }
+  }
+
+  private static String fmtBahtPlain(long cents) {
+    return BigDecimal.valueOf(cents, 2).toPlainString();
+  }
+
   static StatementResult parseStatement(
-      Context c, byte[] decryptedPdf, String extractedText, String fileName, List<String> categories)
+      Context c,
+      byte[] decryptedPdf,
+      String extractedText,
+      String structuredText,
+      String fileName,
+      List<String> categories)
       throws Exception {
     String key = loadKey(c);
     if (key.isEmpty()) throw new IOException("No API key");
     String catList = categories == null || categories.isEmpty() ? "" : String.join(", ", categories);
     String prompt =
-        "Extract ALL transaction rows from this Thai credit card e-Statement (KBank, KTC, ttb, Krungsri, etc.) and return ONLY a JSON object with keys:\n"
-            + "- issuer: string (\"KBank\", \"KTC\", \"ttb\", \"Krungsri\", or bank name)\n"
+        "Extract ALL transaction rows AND the statement summary totals from this Thai credit card e-Statement (KBank, KTC, ttb, Krungsri/First Choice, CardX/SCB, BBL, UOB, etc.) and return ONLY a JSON object with keys:\n"
+            + "- issuer: string (\"KBank\", \"KTC\", \"ttb\", \"Krungsri\", \"CardX\", \"BBL\", \"UOB\", or bank name)\n"
+            + "- previous_balance: positive decimal string of Previous Balance (ยอดเรียกเก็บรอบที่แล้ว / ยอดยกมา) or \"\"\n"
+            + "- payments_credits: positive decimal string of Total Payments/Credits (ยอดชำระเงิน / ยอดชำระแล้ว) or \"\"\n"
+            + "- new_charges_total: positive decimal string of Total New Charges / Spending this cycle (ยอดใช้จ่ายรอบนี้ / รายการใช้จ่ายใหม่) if explicitly printed, else \"\"\n"
+            + "- statement_balance: positive decimal string of Total Statement Balance / Amount Due this cycle (สรุปยอดรอบนี้ / ยอดเรียกเก็บเดือนนี้ / ยอดเงินเรียกเก็บเดือนนี้และยอดค้างชำระ / ยอดรวมทั้งสิ้น / New Balance) or \"\"\n"
             + "- items: array of objects, each with:\n"
             + "  - date: Transaction Date (NOT posting date) in Gregorian YYYY-MM-DD (convert Buddhist Era years by subtracting 543)\n"
             + "  - description: clean merchant name or transaction description\n"
-            + "  - raw_amount: exact amount text as printed in the statement including any minus sign, space, parentheses, or CR (e.g. \"- 550.00\", \"- 200.00\", \"550.00 CR\", \"(550.00)\", \"799.00\")\n"
-            + "  - amount: positive decimal string with 2 decimals like \"165.00\"\n"
+            + "  - raw_amount: exact THB amount text as printed in the statement including any minus sign, space, parentheses, or CR (e.g. \"- 550.00\", \"- 200.00\", \"550.00 CR\", \"(550.00)\", \"799.00\")\n"
+            + "  - amount: positive THB decimal string with 2 decimals like \"165.00\"\n"
             + "  - is_credit: boolean — MUST be true if the printed amount has ANY minus sign (including spaced minus like \"- 200.00\" or \"- 550.00\" on KTC statements, trailing \"-\", or Unicode \"−\"), parentheses \"(550.00)\", \"CR\", or is a refund/cashback/reversal/payment\n"
             + "  - is_payment: boolean (true for credit card bill payment received / Payment-KTB / direct debit / auto pay)\n"
             + "  - installment_current: integer (e.g. 1 for 01/10 or 001/010, 8 for 008/010, 0 if not an installment)\n"
@@ -154,30 +186,21 @@ class Gemini {
             + catList
             + "] or \"\"\n"
             + "Rules: Include every actual cardholder transaction row (including negative/CR conversions, refunds, and installment rows). "
-            + "Exclude statement-level summary rows: previous balance (ยอดเรียกเก็บรอบที่แล้ว), total balance (สรุปยอดรอบนี้, ยอดรวมทั้งสิ้น), unbilled balance (ยอดเงินที่ยังไม่ถึงกำหนดชำระ), statement total due (ยอดเงินเรียกเก็บเดือนนี้และยอดค้างชำระ), section total headers (สินเชื่อผ่อนชำระ), credit limit, reward points, and headers. "
+            + "Exclude statement-level summary rows: previous balance (ยอดเรียกเก็บรอบที่แล้ว), total balance (สรุปยอดรอบนี้, ยอดรวมทั้งสิ้น), per-card sub-totals on BBL statements (SUB TOTAL / TOTAL FOR CARD / รวมยอดบัตร), unbilled/outstanding installment summary tables at the end of UOB statements (Installment Summary / สรุปยอดผ่อนชำระคงเหลือ), statement total due (ยอดเงินเรียกเก็บเดือนนี้และยอดค้างชำระ), section total headers (สินเชื่อผ่อนชำระ), credit limit, reward points, and headers. "
+            + "For foreign currency rows (e.g. CardX/SCB/UOB showing 'USD 12.99' and '448.50'), ALWAYS extract the THB billed amount (rightmost column), NEVER the foreign currency amount. "
             + "CRITICAL FOR INSTALLMENT TABLES (e.g. Krungsri First Choice สินเชื่อบุคคล / Personal Loan / สินเชื่อผ่อนชำระ): "
             + "When an installment table shows multiple amount columns such as 'เงินต้นคงค้าง / Remaining Principal', 'สินเชื่อคงค้าง / Outstanding Balance', 'งวดที่เรียกเก็บ / Installment Billed' (e.g. 008/010), and rightmost 'ยอดขั้นต่ำที่ต้องชำระ / Minimum Amount Due' (also noted as '(ค่างวด X.XX )' under the description), "
             + "you MUST extract ONLY the monthly installment due for THIS billing cycle (the rightmost 'ยอดขั้นต่ำที่ต้องชำระ' / 'ค่างวด' amount, e.g. 2,328.50, 711.70, 2,626.13) — NEVER extract 'เงินต้นคงค้าง / Remaining Principal' or 'สินเชื่อคงค้าง / Outstanding Balance' (e.g. 6,985.50, 26,261.30)! "
             + "Do NOT emit a separate item for a wrapped '(ค่างวด X.XX )' line at the top of the next page. For rows that only list an approval date (อนุมัติวันที่), use the statement date (วันสรุปยอด) as `date` so the monthly installment is recorded in this billing cycle, and include the approval date in `description` if the merchant name is generic like 'Other goods' or 'ALL__'. "
             + "CRITICAL: Thai credit card statements contain a mandatory 'Example of Interest Calculation' / 'ตัวอย่างการคำนวณดอกเบี้ย' / 'ตัวอย่างใบแจ้งยอด' / 'Methods of Payment' section or page with fake sample rows (such as CASH ADVANCE - ATM 4,000.00, RIVERSIDE HOTEL 5,000.00, INTEREST CHARGE). NEVER extract ANY rows from interest calculation examples, sample statements, or payment instruction sections.";
 
-    JSONArray parts = new JSONArray().put(new JSONObject().put("text", prompt));
-    if (decryptedPdf != null && decryptedPdf.length > 0) {
-      parts.put(
-          new JSONObject()
-              .put(
-                  "inlineData",
-                  new JSONObject()
-                      .put("mimeType", "application/pdf")
-                      .put("data", Base64.encodeToString(decryptedPdf, Base64.NO_WRAP))));
-    } else if (extractedText != null && !extractedText.trim().isEmpty()) {
-      String trimmed =
-          extractedText.length() > 35000 ? extractedText.substring(0, 35000) : extractedText;
-      parts.put(new JSONObject().put("text", "Statement text:\n" + trimmed));
-    } else {
-      throw new IOException("Empty PDF content");
+    String tableRef = "";
+    if (structuredText != null && structuredText.contains("|")) {
+      tableRef =
+          structuredText.length() > 16000 ? structuredText.substring(0, 16000) : structuredText;
     }
 
+    JSONArray parts = buildStatementParts(prompt, decryptedPdf, extractedText, tableRef);
     JSONObject body =
         new JSONObject()
             .put("contents", new JSONArray().put(new JSONObject().put("parts", parts)))
@@ -191,7 +214,35 @@ class Gemini {
     for (String model : MODELS) {
       try {
         JSONObject raw = callRawJson(model, key, body, 60000);
-        return sanitizeStatement(raw, extractedText, fileName, categories);
+        StatementResult pass1 =
+            sanitizeStatement(raw, extractedText, structuredText, fileName, categories);
+
+        // Self-Correction Gate: if checksum detects a meaningful discrepancy (≥ ฿1), ask Gemini
+        // once to audit its own extraction against the statement summary total.
+        if (pass1.checksum.isMismatch() && Math.abs(pass1.checksum.diffCents) >= 100) {
+          try {
+            StatementResult pass2 =
+                runSelfCorrectionPass(
+                    model,
+                    key,
+                    prompt,
+                    decryptedPdf,
+                    extractedText,
+                    structuredText,
+                    tableRef,
+                    fileName,
+                    categories,
+                    pass1);
+            if (pass2 != null
+                && !pass2.items.isEmpty()
+                && Math.abs(pass2.checksum.diffCents) < Math.abs(pass1.checksum.diffCents)) {
+              pass2.checksum.selfCorrected = true;
+              return pass2;
+            }
+          } catch (Exception ignored) {
+          }
+        }
+        return pass1;
       } catch (Exception e) {
         lastErr = e;
         String msg = e.getMessage() == null ? "" : e.getMessage();
@@ -201,24 +252,138 @@ class Gemini {
     throw lastErr != null ? lastErr : new IOException("API failed");
   }
 
+  private static JSONArray buildStatementParts(
+      String prompt, byte[] decryptedPdf, String extractedText, String tableRef) throws Exception {
+    JSONArray parts = new JSONArray().put(new JSONObject().put("text", prompt));
+    if (decryptedPdf != null && decryptedPdf.length > 0) {
+      parts.put(
+          new JSONObject()
+              .put(
+                  "inlineData",
+                  new JSONObject()
+                      .put("mimeType", "application/pdf")
+                      .put("data", Base64.encodeToString(decryptedPdf, Base64.NO_WRAP))));
+      if (tableRef != null && !tableRef.isEmpty()) {
+        parts.put(
+            new JSONObject()
+                .put(
+                    "text",
+                    "Coordinate-extracted column table reference (columns separated by ' | '):\n"
+                        + tableRef));
+      }
+    } else if (tableRef != null && !tableRef.isEmpty()) {
+      parts.put(
+          new JSONObject()
+              .put(
+                  "text",
+                  "Coordinate-extracted statement table (columns separated by ' | '):\n"
+                      + tableRef));
+    } else if (extractedText != null && !extractedText.trim().isEmpty()) {
+      String trimmed =
+          extractedText.length() > 35000 ? extractedText.substring(0, 35000) : extractedText;
+      parts.put(new JSONObject().put("text", "Statement text:\n" + trimmed));
+    } else {
+      throw new IOException("Empty PDF content");
+    }
+    return parts;
+  }
+
+  private static StatementResult runSelfCorrectionPass(
+      String model,
+      String key,
+      String basePrompt,
+      byte[] decryptedPdf,
+      String extractedText,
+      String structuredText,
+      String tableRef,
+      String fileName,
+      List<String> categories,
+      StatementResult pass1)
+      throws Exception {
+    StringBuilder prevSummary = new StringBuilder();
+    for (Statements.Item it : pass1.items) {
+      prevSummary
+          .append("- ")
+          .append(it.date)
+          .append(" | ")
+          .append(it.description)
+          .append(" | ")
+          .append(it.isCredit ? "-" : "")
+          .append(fmtBahtPlain(it.cents))
+          .append(it.isPayment ? " [PAYMENT]" : "")
+          .append(it.instTotal >= 2 ? " [INST " + it.instCur + "/" + it.instTotal + "]" : "")
+          .append('\n');
+    }
+    String diffSign = pass1.checksum.diffCents >= 0 ? "+" : "-";
+    String auditPrompt =
+        basePrompt
+            + "\n\nCHECKSUM AUDIT — SELF-CORRECTION REQUIRED:\n"
+            + "Your previous extraction summed to THB "
+            + fmtBahtPlain(pass1.checksum.actualCents)
+            + ", but the statement summary ("
+            + pass1.checksum.labelEn
+            + ") is THB "
+            + fmtBahtPlain(pass1.checksum.expectedCents)
+            + " (difference: "
+            + diffSign
+            + "THB "
+            + fmtBahtPlain(Math.abs(pass1.checksum.diffCents))
+            + ").\n"
+            + "Carefully audit the PDF and column table to fix this exact discrepancy:\n"
+            + "1. If difference is POSITIVE (over-extracted): check for duplicate sub-totals (BBL), trailing unbilled installment summaries (UOB), Remaining Principal extracted instead of Monthly Installment Due (First Choice), missed credit/refund minus/CR sign, or interest-example rows.\n"
+            + "2. If difference is NEGATIVE (under-extracted): check every page for any missed transaction row, page-break row, fee/interest charge, or wrong column (e.g. FX amount instead of THB amount).\n"
+            + "3. Also verify that previous_balance, payments_credits, new_charges_total, and statement_balance match the statement summary box accurately.\n"
+            + "Previous extracted items:\n"
+            + prevSummary
+            + "Return the COMPLETE corrected JSON object.";
+
+    JSONArray parts = buildStatementParts(auditPrompt, decryptedPdf, extractedText, tableRef);
+    JSONObject body =
+        new JSONObject()
+            .put("contents", new JSONArray().put(new JSONObject().put("parts", parts)))
+            .put(
+                "generationConfig",
+                new JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("temperature", 0));
+    JSONObject raw2 = callRawJson(model, key, body, 60000);
+    return sanitizeStatement(raw2, extractedText, structuredText, fileName, categories);
+  }
+
   private static StatementResult sanitizeStatement(
-      JSONObject raw, String extractedText, String fileName, List<String> categories) {
+      JSONObject raw,
+      String extractedText,
+      String structuredText,
+      String fileName,
+      List<String> categories) {
     String issuer = raw.optString("issuer", "").trim();
     if (issuer.isEmpty()) issuer = Statements.detectCardIssuer(extractedText, fileName);
     String bank = Statements.issuerToBank(issuer);
-    // Cross-check against deterministic offline PDF text parse so spaced minus signs (e.g. KTC "- 550.00")
+    // Cross-check against deterministic coordinate/text parse so spaced minus signs (e.g. KTC "- 550.00")
     // and Krungsri First Choice remaining-principal vs monthly-installment amounts are NEVER misread.
     int curYear = LocalDate.now().getYear();
     List<Statements.Item> offlineRef =
-        extractedText != null && !extractedText.isEmpty()
-            ? Statements.parseOfflineText(extractedText, fileName, curYear)
+        (extractedText != null && !extractedText.isEmpty())
+                || (structuredText != null && !structuredText.isEmpty())
+            ? Statements.parseOfflineCombined(extractedText, structuredText, fileName, curYear)
             : Collections.emptyList();
     boolean[] offlineUsed = new boolean[offlineRef.size()];
     List<Statements.LoanInstallmentRef> loanRefs =
-        extractedText != null && !extractedText.isEmpty()
-            ? Statements.extractLoanInstallmentRows(extractedText, curYear)
+        (extractedText != null && !extractedText.isEmpty())
+                || (structuredText != null && !structuredText.isEmpty())
+            ? Statements.extractLoanInstallmentRows(extractedText, structuredText, curYear)
             : Collections.emptyList();
     boolean[] loanUsed = new boolean[loanRefs.size()];
+
+    Statements.StatementTotals aiTotals = new Statements.StatementTotals();
+    aiTotals.previousBalanceCents = parseOptCents(raw, "previous_balance");
+    aiTotals.paymentsCreditsCents = parseOptCents(raw, "payments_credits");
+    aiTotals.newChargesCents = parseOptCents(raw, "new_charges_total");
+    aiTotals.statementBalanceCents = parseOptCents(raw, "statement_balance");
+    Statements.StatementTotals offlineTotals =
+        Statements.extractStatementTotals(extractedText, structuredText);
+    Statements.StatementTotals mergedTotals =
+        Statements.StatementTotals.merge(aiTotals, offlineTotals);
 
     List<Statements.Item> items = new ArrayList<>();
     JSONArray arr = raw.optJSONArray("items");
@@ -317,7 +482,8 @@ class Gemini {
                 date, desc, cents, bank, issuer, cat, isCredit, isPayment, instCur, instTotal));
       }
     }
-    return new StatementResult(issuer, items);
+    Statements.ChecksumReport checksum = Statements.verifyChecksum(items, mergedTotals);
+    return new StatementResult(issuer, items, mergedTotals, checksum);
   }
 
   private static JSONObject callRawJson(
