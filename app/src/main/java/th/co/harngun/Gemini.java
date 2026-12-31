@@ -152,8 +152,9 @@ class Gemini {
             + "  - category: pick best match from ["
             + catList
             + "] or \"\"\n"
-            + "Rules: Include every transaction row (including negative/CR conversions and installment rows). "
-            + "Exclude previous balance, total balance, minimum payment, credit limit, reward points, and headers.";
+            + "Rules: Include every actual cardholder transaction row (including negative/CR conversions and installment rows). "
+            + "Exclude previous balance, total balance, minimum payment, credit limit, reward points, and headers. "
+            + "CRITICAL: Thai credit card statements contain a mandatory 'Example of Interest Calculation' / 'ตัวอย่างการคำนวณดอกเบี้ย' / 'ตัวอย่างใบแจ้งยอด' / 'Methods of Payment' section or page with fake sample rows (such as CASH ADVANCE - ATM 4,000.00, RIVERSIDE HOTEL 5,000.00, INTEREST CHARGE). NEVER extract ANY rows from interest calculation examples, sample statements, or payment instruction sections.";
 
     JSONArray parts = new JSONArray().put(new JSONObject().put("text", prompt));
     if (decryptedPdf != null && decryptedPdf.length > 0) {

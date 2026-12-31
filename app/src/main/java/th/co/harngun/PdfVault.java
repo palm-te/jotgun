@@ -217,14 +217,33 @@ class PdfVault {
       PDDocument doc = null;
       try {
         doc = PDDocument.load(pdfBytes, pwd);
-        int pages = doc.getNumberOfPages();
-        String text = "";
+        int totalPages = doc.getNumberOfPages();
+        StringBuilder keptText = new StringBuilder();
+        List<Integer> pagesToRemove = new ArrayList<>();
         try {
           PDFTextStripper stripper = new PDFTextStripper();
           stripper.setSortByPosition(true);
-          text = stripper.getText(doc);
+          for (int pNum = 1; pNum <= totalPages; pNum++) {
+            stripper.setStartPage(pNum);
+            stripper.setEndPage(pNum);
+            String pageText = stripper.getText(doc);
+            if (pNum >= 2 && Statements.isInterestExamplePage(pageText)) {
+              pagesToRemove.add(pNum - 1);
+            } else {
+              if (keptText.length() > 0) keptText.append('\n');
+              keptText.append(pageText);
+            }
+          }
         } catch (Exception ignored) {
         }
+        String text = keptText.toString();
+        for (int i = pagesToRemove.size() - 1; i >= 0; i--) {
+          try {
+            doc.removePage(pagesToRemove.get(i));
+          } catch (Exception ignored) {
+          }
+        }
+        int keptPages = Math.max(1, doc.getNumberOfPages());
         byte[] plainBytes = null;
         try {
           doc.setAllSecurityToBeRemoved(true);
@@ -234,7 +253,7 @@ class PdfVault {
           if (out.length <= MAX_GEMINI_PDF_BYTES) plainBytes = out;
         } catch (Exception ignored) {
         }
-        return new UnlockResult(true, false, pwd, cand[1], text, plainBytes, pages);
+        return new UnlockResult(true, false, pwd, cand[1], text, plainBytes, keptPages);
       } catch (InvalidPasswordException ex) {
         sawInvalidPassword = true;
       } finally {
