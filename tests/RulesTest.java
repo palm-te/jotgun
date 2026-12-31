@@ -502,6 +502,74 @@ public class RulesTest {
     eq(true, fixedCheck.isMatched());
     eq(0L, fixedCheck.diffCents);
 
+    // Custom unequal splits: parsing, formatting, validation, percentage & items+shared math
+    eq(true, Group.isCustomSplit("Palm=300.00,Kun=200.00"));
+    eq(false, Group.isCustomSplit("Palm,Kun"));
+    eq(asList("Palm", "Kun"), Group.splitMembers("Palm=300.00,Kun=200.00"));
+    eq(asList("Palm", "Kun"), Group.splitMembers("Palm,Kun"));
+
+    java.util.Map<String, Long> parsedCustom = Group.parseSplitShares(50000L, "Palm=300.00,Kun=200.00");
+    eq(true, parsedCustom != null && parsedCustom.get("Palm") == 30000L && parsedCustom.get("Kun") == 20000L);
+    eq(30000L, Group.shareOf(50000L, "Palm=300.00,Kun=200.00", "Palm"));
+    eq(20000L, Group.shareOf(50000L, "Palm=300.00,Kun=200.00", "Kun"));
+    eq(0L, Group.shareOf(50000L, "Palm=300.00,Kun=200.00", "Other"));
+    eq(50000L, Group.shareOf(50000L, "Palm=300.00,Kun=200.00", ""));
+    // Reject malformed, mismatched sum, duplicate member, or zero amount
+    eq(true, Group.parseSplitShares(50000L, "Palm=300.00,Kun=199.00") == null);
+    eq(true, Group.parseSplitShares(50000L, "Palm=300.00,Palm=200.00") == null);
+    eq(true, Group.parseSplitShares(50000L, "Palm=500.00,Kun=0.00") == null);
+    eq(true, Group.parseSplitShares(50000L, "Palm=abc,Kun=200.00") == null);
+
+    // Formatting collapses single positive member to plain name
+    java.util.LinkedHashMap<String, Long> fmtMap = new java.util.LinkedHashMap<>();
+    fmtMap.put("Kun", 20000L);
+    fmtMap.put("Palm", 30000L);
+    eq("Palm=300.00,Kun=200.00", Group.formatCustomSplit(fmtMap, asList("Palm", "Kun")));
+    java.util.LinkedHashMap<String, Long> singleMap = new java.util.LinkedHashMap<>();
+    singleMap.put("Palm", 50000L);
+    singleMap.put("Kun", 0L);
+    eq("Palm", Group.formatCustomSplit(singleMap, asList("Palm", "Kun")));
+
+    // Group balances & transfers with custom unequal splits
+    Group cg = new Group(users);
+    eq(true, cg.record(50000L, "ปาล์ม", "ปาล์ม=300.00,เมย์=200.00", "expense"));
+    eq(30000L, cg.costs[0]);
+    eq(20000L, cg.costs[1]);
+    eq(20000L, cg.net[0]);
+    eq(-20000L, cg.net[1]);
+    java.util.List<long[]> cgTr = cg.transfers();
+    eq(1, cgTr.size());
+    eq(1L, cgTr.get(0)[0]); // เมย์ pays
+    eq(0L, cgTr.get(0)[1]); // ปาล์ม receives
+    eq(20000L, cgTr.get(0)[2]);
+    // Settlement & transfer must reject custom splits with '='
+    try {
+      cg.record(20000L, "เมย์", "ปาล์ม=200.00", "settlement");
+      throw new AssertionError("custom split settlement accepted");
+    } catch (IllegalArgumentException expected) {
+    }
+    try {
+      cg.record(20000L, "ปาล์ม", "ปาล์ม=200.00", "transfer");
+      throw new AssertionError("custom split transfer accepted");
+    } catch (IllegalArgumentException expected) {
+    }
+
+    // Percent split (largest-remainder exact satang)
+    long[] pct2 = Group.splitByPercent(100000L, new double[] {60.0, 40.0});
+    eq(true, pct2 != null && pct2[0] == 60000L && pct2[1] == 40000L);
+    long[] pct3 = Group.splitByPercent(10001L, new double[] {33.33, 33.33, 33.34});
+    eq(true, pct3 != null && pct3[0] + pct3[1] + pct3[2] == 10001L);
+    eq(true, Group.splitByPercent(10000L, new double[] {50.0, 40.0}) == null);
+
+    // Items + Shared SC/VAT split (both proportional and split-evenly)
+    // Total ฿1,177.00 (1000 food + 177 SC/VAT): Palm 400, Kun 600
+    long[] prop = Group.splitByItemsAndShared(117700L, new long[] {40000L, 60000L}, true);
+    eq(true, prop != null && prop[0] == 47080L && prop[1] == 70620L);
+    long[] even = Group.splitByItemsAndShared(117700L, new long[] {40000L, 60000L}, false);
+    eq(true, even != null && even[0] == 48850L && even[1] == 68850L);
+    // Personal sum exceeding total must return null
+    eq(true, Group.splitByItemsAndShared(50000L, new long[] {30000L, 30000L}, true) == null);
+
     System.out.println(count + " passed");
   }
 }

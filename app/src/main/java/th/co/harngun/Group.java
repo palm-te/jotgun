@@ -1,5 +1,6 @@
 package th.co.harngun;
 
+import java.math.BigDecimal;
 import java.util.*;
 
 final class Group {
@@ -14,6 +15,174 @@ final class Group {
     return new ArrayList<>(merged);
   }
 
+  static boolean isCustomSplit(String split) {
+    return split != null && split.indexOf('=') >= 0;
+  }
+
+  static List<String> splitMembers(String split) {
+    List<String> out = new ArrayList<>();
+    if (split == null || split.trim().isEmpty()) return out;
+    for (String raw : split.split(",")) {
+      String part = raw.trim();
+      if (part.isEmpty()) continue;
+      int eq = part.lastIndexOf('=');
+      String name = eq >= 0 ? part.substring(0, eq).trim() : part;
+      if (!name.isEmpty()) out.add(name);
+    }
+    return out;
+  }
+
+  /**
+   * Parses either an equal split ("Palm,Kun") or an explicit custom split
+   * ("Palm=300.00,Kun=200.00") into cent-exact per-member shares summing to {@code amount}.
+   * Returns null if malformed, duplicated, non-positive, or sum != amount.
+   */
+  static Map<String, Long> parseSplitShares(long amount, String split) {
+    if (amount <= 0 || split == null || split.trim().isEmpty()) return null;
+    String[] parts = split.split(",");
+    LinkedHashMap<String, Long> out = new LinkedHashMap<>();
+    if (isCustomSplit(split)) {
+      long sum = 0;
+      for (String raw : parts) {
+        String p = raw.trim();
+        int eq = p.lastIndexOf('=');
+        if (eq <= 0 || eq >= p.length() - 1) return null;
+        String name = p.substring(0, eq).trim();
+        String amtStr = p.substring(eq + 1).trim();
+        if (name.isEmpty() || out.containsKey(name)) return null;
+        if (!amtStr.matches("\\d+(?:\\.\\d{1,2})?")) return null;
+        long cents;
+        try {
+          cents = new BigDecimal(amtStr).movePointRight(2).longValueExact();
+        } catch (Exception ex) {
+          return null;
+        }
+        if (cents <= 0) return null;
+        out.put(name, cents);
+        sum += cents;
+      }
+      if (out.isEmpty() || sum != amount) return null;
+      return out;
+    }
+    List<String> members = new ArrayList<>();
+    for (String raw : parts) {
+      String name = raw.trim();
+      if (name.isEmpty() || out.containsKey(name)) return null;
+      out.put(name, 0L);
+      members.add(name);
+    }
+    if (members.isEmpty()) return null;
+    int n = members.size();
+    for (int i = 0; i < n; i++) {
+      long part = amount / n + (i < amount % n ? 1 : 0);
+      out.put(members.get(i), part);
+    }
+    return out;
+  }
+
+  /**
+   * Formats explicit per-member shares as "Palm=300.00,Kun=200.00". If only one member has a
+   * positive share, returns just that member name ("Palm") for clean single-person compatibility.
+   */
+  static String formatCustomSplit(Map<String, Long> shares, List<String> order) {
+    if (shares == null || shares.isEmpty()) return "";
+    List<String> keys = new ArrayList<>();
+    if (order != null) {
+      for (String m : order) {
+        Long v = shares.get(m);
+        if (v != null && v > 0) keys.add(m);
+      }
+    }
+    for (Map.Entry<String, Long> e : shares.entrySet()) {
+      if (e.getValue() != null && e.getValue() > 0 && !keys.contains(e.getKey()))
+        keys.add(e.getKey());
+    }
+    if (keys.isEmpty()) return "";
+    if (keys.size() == 1) return keys.get(0);
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < keys.size(); i++) {
+      if (i > 0) sb.append(',');
+      String m = keys.get(i);
+      sb.append(m).append('=').append(BigDecimal.valueOf(shares.get(m), 2).toPlainString());
+    }
+    return sb.toString();
+  }
+
+  /**
+   * Converts percentage shares (summing to 100%) into cent-exact amounts summing to totalCents
+   * via the largest-remainder method.
+   */
+  static long[] splitByPercent(long totalCents, double[] percents) {
+    if (totalCents <= 0 || percents == null || percents.length == 0) return null;
+    double sumPct = 0;
+    for (double p : percents) {
+      if (Double.isNaN(p) || Double.isInfinite(p) || p < 0) return null;
+      sumPct += p;
+    }
+    if (Math.abs(sumPct - 100.0) > 0.05) return null;
+    return distributeByWeights(totalCents, percents);
+  }
+
+  /**
+   * Computes final per-member shares when each member has a personal subtotal and the remaining
+   * balance (totalCents - sum(personalCents), e.g. SC/VAT or shared dishes) is distributed either
+   * proportionally to personal subtotals or equally among all selected members.
+   */
+  static long[] splitByItemsAndShared(
+      long totalCents, long[] personalCents, boolean proportional) {
+    if (totalCents <= 0 || personalCents == null || personalCents.length == 0) return null;
+    int n = personalCents.length;
+    long personalSum = 0;
+    for (long c : personalCents) {
+      if (c < 0) return null;
+      personalSum += c;
+    }
+    if (personalSum > totalCents) return null;
+    long shared = totalCents - personalSum;
+    long[] out = Arrays.copyOf(personalCents, n);
+    if (shared == 0) return out;
+    if (proportional && personalSum > 0) {
+      double[] weights = new double[n];
+      for (int i = 0; i < n; i++) weights[i] = personalCents[i];
+      long[] add = distributeByWeights(shared, weights);
+      if (add == null) return null;
+      for (int i = 0; i < n; i++) out[i] += add[i];
+    } else {
+      for (int i = 0; i < n; i++) {
+        out[i] += shared / n + (i < shared % n ? 1 : 0);
+      }
+    }
+    return out;
+  }
+
+  private static long[] distributeByWeights(long totalCents, double[] weights) {
+    int n = weights.length;
+    double sumW = 0;
+    for (double w : weights) sumW += w;
+    if (sumW <= 0) return null;
+    long[] out = new long[n];
+    double[] frac = new double[n];
+    long floorSum = 0;
+    for (int i = 0; i < n; i++) {
+      double exact = (totalCents * weights[i]) / sumW;
+      long fl = (long) Math.floor(exact);
+      out[i] = fl;
+      frac[i] = exact - fl;
+      floorSum += fl;
+    }
+    long rem = totalCents - floorSum;
+    Integer[] idx = new Integer[n];
+    for (int i = 0; i < n; i++) idx[i] = i;
+    Arrays.sort(
+        idx,
+        (a, b) -> {
+          int cmp = Double.compare(frac[b], frac[a]);
+          return cmp != 0 ? cmp : Integer.compare(a, b);
+        });
+    for (int k = 0; k < rem && k < n; k++) out[idx[k]] += 1;
+    return out;
+  }
+
   final List<String> names;
 
   Group(String[] values) {
@@ -26,7 +195,8 @@ final class Group {
   boolean record(long amount, String payer, String split, String kind) {
     switch (kind) {
       case "transfer":
-        if (!payer.equals(split) || !names.contains(payer)) throw new IllegalArgumentException();
+        if (isCustomSplit(split) || !payer.equals(split) || !names.contains(payer))
+          throw new IllegalArgumentException();
         return false;
       case "settlement":
         add(amount, payer, split, true);
@@ -41,17 +211,19 @@ final class Group {
 
   void add(long amount, String payer, String split, boolean repayment) {
     int paid = names.indexOf(payer);
-    String[] group = split.split(",");
-    if (paid < 0
-        || split.isEmpty()
-        || new HashSet<>(Arrays.asList(group)).size() != group.length
-        || repayment && (group.length != 1 || payer.equals(split)))
+    if (paid < 0 || split == null || split.isEmpty()) throw new IllegalArgumentException();
+    if (repayment && (isCustomSplit(split) || split.contains(",") || payer.equals(split)))
       throw new IllegalArgumentException();
+    Map<String, Long> shares = parseSplitShares(amount, split);
+    if (shares == null || shares.isEmpty()) throw new IllegalArgumentException();
+    // Validate all member names before mutating balances.
+    for (String member : shares.keySet()) {
+      if (names.indexOf(member) < 0) throw new IllegalArgumentException();
+    }
     net[paid] += amount;
-    for (int i = 0; i < group.length; i++) {
-      int who = names.indexOf(group[i]);
-      if (who < 0) throw new IllegalArgumentException();
-      long part = amount / group.length + (i < amount % group.length ? 1 : 0);
+    for (Map.Entry<String, Long> e : shares.entrySet()) {
+      int who = names.indexOf(e.getKey());
+      long part = e.getValue();
       if (!repayment) costs[who] += part;
       net[who] -= part;
     }
@@ -61,13 +233,10 @@ final class Group {
   static long shareOf(long amount, String split, String member) {
     if (amount <= 0 || split == null || split.isEmpty()) return 0;
     if (member == null || member.isEmpty()) return amount;
-    String[] group = split.split(",");
-    for (int i = 0; i < group.length; i++) {
-      if (member.equals(group[i])) {
-        return amount / group.length + (i < amount % group.length ? 1 : 0);
-      }
-    }
-    return 0;
+    Map<String, Long> shares = parseSplitShares(amount, split);
+    if (shares == null) return 0;
+    Long part = shares.get(member);
+    return part == null ? 0 : part;
   }
 
   List<long[]> transfers() {

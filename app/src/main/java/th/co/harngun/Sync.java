@@ -87,12 +87,17 @@ class Sync {
   static void remap(JSONObject row, JSONArray before, JSONArray after) throws Exception {
     for (String k : new String[] {"paid_by", "split"}) {
       String[] parts = row.getString(k).split(",");
-      for (int j = 0; j < parts.length; j++)
+      for (int j = 0; j < parts.length; j++) {
+        String raw = parts[j].trim();
+        int eq = raw.lastIndexOf('=');
+        String nm = eq > 0 ? raw.substring(0, eq).trim() : raw;
+        String suffix = eq > 0 ? "=" + raw.substring(eq + 1).trim() : "";
         for (int i = 0; i < before.length(); i++)
-          if (parts[j].equals(before.getString(i))) {
-            parts[j] = after.getString(i);
+          if (nm.equals(before.getString(i))) {
+            parts[j] = after.getString(i) + suffix;
             break;
           }
+      }
       row.put(k, String.join(",", parts));
     }
   }

@@ -116,11 +116,31 @@ public class Main extends Activity {
     }
   }
 
+  String formatSplitDisplay(String split) {
+    if (split == null || split.isEmpty()) return "";
+    if (!Group.isCustomSplit(split)) return split.replace(",", " + ");
+    StringBuilder sb = new StringBuilder();
+    for (String raw : split.split(",")) {
+      String p = raw.trim();
+      int eq = p.lastIndexOf('=');
+      if (sb.length() > 0) sb.append(" + ");
+      if (eq > 0 && eq < p.length() - 1) {
+        String nm = p.substring(0, eq).trim();
+        String amt = p.substring(eq + 1).trim();
+        if (amt.endsWith(".00")) amt = amt.substring(0, amt.length() - 3);
+        sb.append(nm).append(" ฿").append(amt);
+      } else {
+        sb.append(p);
+      }
+    }
+    return sb.toString();
+  }
+
   String describe(JSONObject row) {
     if ("transfer".equals(row.optString("type")))
       return t("โอนระหว่างบัญชี", "Own transfer");
     return (row.optString("type").equals("settlement") ? t("คืนให้ ", "Paid back ") : "")
-        + row.optString("split").replace(",", " + ");
+        + formatSplitDisplay(row.optString("split"));
   }
 
   void task(Callable<String> work) {
@@ -2692,7 +2712,7 @@ public class Main extends Activity {
                 : !entryMethodFilter.equals(pmVal)) continue;
           }
           if (!entryMemberFilter.isEmpty()
-              && Group.shareOf(100, r.optString("split"), entryMemberFilter) <= 0) continue;
+              && !Group.splitMembers(r.optString("split")).contains(entryMemberFilter)) continue;
           filtered.add(r);
         }
         if (filtered.isEmpty()) {
@@ -3834,11 +3854,6 @@ public class Main extends Activity {
     String[] selectedPayer = {
       ids.contains(r.optString("paid_by")) ? r.optString("paid_by") : member(targetPrefs[0])
     };
-    Set<String> splitSet = new LinkedHashSet<>();
-    if (existing || !r.optString("split").isEmpty()) {
-      for (String s : r.optString("split").split(",")) if (ids.contains(s)) splitSet.add(s);
-    }
-    if (splitSet.isEmpty()) splitSet.addAll(ids);
     String[] selectedRecv = {
       r.optString("type").equals("settlement") && ids.contains(r.optString("split"))
           ? r.optString("split")
@@ -3854,18 +3869,24 @@ public class Main extends Activity {
 
     LinearLayout sharesSec = new LinearLayout(this);
     sharesSec.setOrientation(LinearLayout.VERTICAL);
-    LinearLayout splitHdr = row();
-    splitHdr.setPadding(dp(4), dp(2), dp(4), dp(4));
-    TextView splitLbl = new TextView(this);
-    splitLbl.setText(t("ใครหารบ้าง", "Split with"));
-    splitLbl.setTextSize(12.5f);
-    splitLbl.setTextColor(0xff46534e);
-    splitLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-    splitHdr.addView(splitLbl, new LinearLayout.LayoutParams(0, -2, 1));
-    TextView splitCalc = badge(splitHdr, "", 0xffe6f4ef, 0xff006b5b);
-    sharesSec.addView(splitHdr, -1, -2);
-    FlowLayout splitChips = new FlowLayout(this);
-    sharesSec.addView(splitChips, -1, -2);
+    long initialAmtCents = 0;
+    try {
+      initialAmtCents = cents(str(amount));
+    } catch (Exception ignored) {
+    }
+    SplitController splitCtrl =
+        new SplitController(
+            sharesSec,
+            ids,
+            initialAmtCents,
+            (existing || !r.optString("split").isEmpty()) ? r.optString("split") : "",
+            () -> {
+              try {
+                return cents(str(amount));
+              } catch (Exception ignored) {
+                return 0L;
+              }
+            });
     splitCard.addView(sharesSec, -1, -2);
 
     LinearLayout recvSec = new LinearLayout(this);
@@ -3934,13 +3955,7 @@ public class Main extends Activity {
             cVal = cents(str(amount));
           } catch (Exception ignored) {
           }
-          int n = Math.max(1, splitSet.size());
-          splitCalc.setText(
-              n == 1
-                  ? t("จ่ายคนเดียว", "Solo")
-                  : (cVal > 0
-                      ? t("หาร " + n + " คน • คนละ " + baht(cVal / n), "Split " + n + " • " + baht(cVal / n) + " each")
-                      : t("หาร " + n + " คน", "Split " + n)));
+          splitCtrl.updateMath();
           saveBtn.setText(
               cVal > 0
                   ? t("บันทึก " + baht(cVal), "Save " + baht(cVal))
@@ -3970,8 +3985,12 @@ public class Main extends Activity {
                     ids.clear();
                     ids.addAll(Arrays.asList(rosterRef[0]));
                     selectedPayer[0] = member(targetPrefs[0]);
-                    splitSet.clear();
-                    splitSet.addAll(ids);
+                    long curAmt = 0;
+                    try {
+                      curAmt = cents(str(amount));
+                    } catch (Exception ignored) {
+                    }
+                    splitCtrl.resetRoster(ids, curAmt, "");
                     selectedRecv[0] =
                         ids.size() > 1 && selectedPayer[0].equals(ids.get(0))
                             ? ids.get(1)
@@ -4002,19 +4021,6 @@ public class Main extends Activity {
                         break;
                       }
                   }
-                  refreshForm[0].run();
-                });
-          }
-          splitChips.removeAllViews();
-          for (String id : ids) {
-            boolean act = splitSet.contains(id);
-            m3Chip(
-                splitChips,
-                id,
-                act,
-                () -> {
-                  if (act && splitSet.size() > 1) splitSet.remove(id);
-                  else splitSet.add(id);
                   refreshForm[0].run();
                 });
           }
@@ -4217,10 +4223,10 @@ public class Main extends Activity {
                 return;
               }
             } else {
-              for (String mId : ids)
-                if (splitSet.contains(mId)) split += (split.isEmpty() ? "" : ",") + mId;
+              String[] splitErr = {""};
+              split = splitCtrl.buildSplitOrError(cents(str(amount)), splitErr);
               if (split.isEmpty()) {
-                toast(t("เลือกคนหารอย่างน้อย 1 คน", "Select at least 1 person to split with"));
+                toast(splitErr[0]);
                 return;
               }
             }
@@ -4841,9 +4847,11 @@ public class Main extends Activity {
     List<String> ids = new ArrayList<>(Arrays.asList(names(targetPrefs[0])));
     String[] selectedPayer = {member(targetPrefs[0])};
     Map<Statements.MatchResult, Set<String>> itemSplits = new IdentityHashMap<>();
+    Map<Statements.MatchResult, String> itemCustomSplits = new IdentityHashMap<>();
     Runnable resetItemSplits =
         () -> {
           itemSplits.clear();
+          itemCustomSplits.clear();
           for (Statements.MatchResult mr : summary.results)
             itemSplits.put(mr, new LinkedHashSet<>(ids));
         };
@@ -5041,7 +5049,7 @@ public class Main extends Activity {
             Runnable openEditor =
                 () ->
                     editPdfStatementItem(
-                        mr, ids, groupCats, itemSplits, refreshKeepScroll);
+                        mr, ids, groupCats, itemSplits, itemCustomSplits, refreshKeepScroll);
             card.setOnClickListener(v -> openEditor.run());
 
             LinearLayout top = row();
@@ -5201,18 +5209,26 @@ public class Main extends Activity {
                           mId,
                           act,
                           () -> {
+                            itemCustomSplits.remove(mr);
                             if (act && rowSplitFinal.size() > 1) rowSplitFinal.remove(mId);
                             else rowSplitFinal.add(mId);
                             drawRowSplit[0].run();
                           });
                     }
-                    int n = Math.max(1, rowSplitFinal.size());
-                    spShareInfo.setText(
-                        n == 1
-                            ? t("จ่ายคนเดียว", "Solo")
-                            : t(
-                                "หาร " + n + " คน • คนละ " + baht(mr.item.cents / n),
-                                "Split " + n + " • " + baht(mr.item.cents / n) + " each"));
+                    String customSp = itemCustomSplits.get(mr);
+                    if (customSp != null
+                        && Group.isCustomSplit(customSp)
+                        && Group.parseSplitShares(mr.item.cents, customSp) != null) {
+                      spShareInfo.setText(formatSplitDisplay(customSp));
+                    } else {
+                      int n = Math.max(1, rowSplitFinal.size());
+                      spShareInfo.setText(
+                          n == 1
+                              ? t("จ่ายคนเดียว", "Solo")
+                              : t(
+                                  "หาร " + n + " คน • คนละ " + baht(mr.item.cents / n),
+                                  "Split " + n + " • " + baht(mr.item.cents / n) + " each"));
+                    }
                   };
               drawRowSplit[0].run();
             }
@@ -5344,11 +5360,18 @@ public class Main extends Activity {
                 String id = UUID.randomUUID().toString();
                 String bankVal = mr.item.bank;
                 if (!Arrays.asList(banks).contains(bankVal)) bankVal = "อื่น ๆ";
-                Set<String> rowSplit = itemSplits.get(mr);
                 String split = "";
-                if (rowSplit != null) {
-                  for (String mId : ids)
-                    if (rowSplit.contains(mId)) split += (split.isEmpty() ? "" : ",") + mId;
+                String customSp = itemCustomSplits.get(mr);
+                if (customSp != null
+                    && Group.isCustomSplit(customSp)
+                    && Group.parseSplitShares(mr.item.cents, customSp) != null) {
+                  split = customSp;
+                } else {
+                  Set<String> rowSplit = itemSplits.get(mr);
+                  if (rowSplit != null) {
+                    for (String mId : ids)
+                      if (rowSplit.contains(mId)) split += (split.isEmpty() ? "" : ",") + mId;
+                  }
                 }
                 if (split.isEmpty()) split = paid;
                 JSONObject j =
@@ -5429,6 +5452,7 @@ public class Main extends Activity {
       List<String> ids,
       List<String> groupCats,
       Map<Statements.MatchResult, Set<String>> itemSplits,
+      Map<Statements.MatchResult, String> itemCustomSplits,
       Runnable onSaved) {
     Dialog dlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
     if (dlg.getWindow() != null)
@@ -5585,62 +5609,38 @@ public class Main extends Activity {
         });
     coreCard.addView(dateRow, -1, -2);
 
-    // Card 2: Split (when multiple members)
-    Set<String> editSplit =
-        new LinkedHashSet<>(
-            itemSplits.containsKey(mr) && !itemSplits.get(mr).isEmpty() ? itemSplits.get(mr) : ids);
-    TextView[] splitCalcRef = {null};
-    Runnable updateSplitMath =
-        () -> {
-          if (splitCalcRef[0] == null) return;
-          long cVal = 0;
-          try {
-            cVal = cents(str(amount));
-          } catch (Exception ignored) {
-          }
-          int n = Math.max(1, editSplit.size());
-          splitCalcRef[0].setText(
-              n == 1
-                  ? t("จ่ายคนเดียว", "Solo")
-                  : (cVal > 0
-                      ? t(
-                          "หาร " + n + " คน • คนละ " + baht(cVal / n),
-                          "Split " + n + " • " + baht(cVal / n) + " each")
-                      : t("หาร " + n + " คน", "Split " + n)));
-        };
+    // Card 2: Split (4 modes when multiple members)
+    SplitController[] pdfSplitCtrl = {null};
     if (ids.size() > 1 && !mr.item.isPayment && !mr.item.isCredit) {
       LinearLayout splitCard = sheetCard(l);
-      LinearLayout spHdr = row();
-      spHdr.setPadding(dp(4), dp(2), dp(4), dp(4));
-      TextView spLbl = new TextView(this);
-      spLbl.setText(t("ใครหารบ้าง", "Split with"));
-      spLbl.setTextSize(12.5f);
-      spLbl.setTextColor(0xff46534e);
-      spLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-      spHdr.addView(spLbl, new LinearLayout.LayoutParams(0, -2, 1));
-      splitCalcRef[0] = badge(spHdr, "", 0xffe6f4ef, 0xff006b5b);
-      splitCard.addView(spHdr, -1, -2);
-      FlowLayout spChips = new FlowLayout(this);
-      splitCard.addView(spChips, -1, -2);
-      Runnable[] renderSp = {null};
-      renderSp[0] =
-          () -> {
-            spChips.removeAllViews();
-            for (String mId : ids) {
-              boolean act = editSplit.contains(mId);
-              m3Chip(
-                  spChips,
-                  mId,
-                  act,
-                  () -> {
-                    if (act && editSplit.size() > 1) editSplit.remove(mId);
-                    else editSplit.add(mId);
-                    renderSp[0].run();
-                  });
-            }
-            updateSplitMath.run();
-          };
-      renderSp[0].run();
+      String existingItemSplit = itemCustomSplits.get(mr);
+      if (existingItemSplit == null || existingItemSplit.isEmpty()) {
+        Set<String> eqSet =
+            itemSplits.containsKey(mr) && !itemSplits.get(mr).isEmpty()
+                ? itemSplits.get(mr)
+                : new LinkedHashSet<>(ids);
+        StringBuilder sb = new StringBuilder();
+        for (String mId : ids) {
+          if (eqSet.contains(mId)) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(mId);
+          }
+        }
+        existingItemSplit = sb.toString();
+      }
+      pdfSplitCtrl[0] =
+          new SplitController(
+              splitCard,
+              ids,
+              mr.item.cents,
+              existingItemSplit,
+              () -> {
+                try {
+                  return cents(str(amount));
+                } catch (Exception ignored) {
+                  return 0L;
+                }
+              });
     }
 
     // Card 3: Note
@@ -5655,7 +5655,7 @@ public class Main extends Activity {
           public void onTextChanged(CharSequence s, int start, int before, int count) {}
 
           public void afterTextChanged(android.text.Editable s) {
-            updateSplitMath.run();
+            if (pdfSplitCtrl[0] != null) pdfSplitCtrl[0].updateMath();
           }
         });
 
@@ -5681,13 +5681,30 @@ public class Main extends Activity {
               throw new Exception();
             long newCents = cents(str(amount));
             if (newCents <= 0) throw new Exception();
+            String builtSplit = "";
+            if (pdfSplitCtrl[0] != null) {
+              String[] splitErr = {""};
+              builtSplit = pdfSplitCtrl[0].buildSplitOrError(newCents, splitErr);
+              if (builtSplit.isEmpty()) {
+                toast(splitErr[0]);
+                return;
+              }
+            }
             mr.item.description = newTitle;
             mr.item.cents = newCents;
             mr.item.amount = java.math.BigDecimal.valueOf(newCents, 2).toPlainString();
             mr.item.date = day.toString();
             mr.item.category = selectedCat[0];
             mr.item.note = newNote;
-            if (!editSplit.isEmpty()) itemSplits.put(mr, new LinkedHashSet<>(editSplit));
+            if (!builtSplit.isEmpty()) {
+              if (Group.isCustomSplit(builtSplit)) {
+                itemCustomSplits.put(mr, builtSplit);
+                itemSplits.put(mr, new LinkedHashSet<>(Group.splitMembers(builtSplit)));
+              } else {
+                itemCustomSplits.remove(mr);
+                itemSplits.put(mr, new LinkedHashSet<>(Group.splitMembers(builtSplit)));
+              }
+            }
             dlg.dismiss();
             onSaved.run();
           } catch (Exception ex) {
@@ -5735,6 +5752,610 @@ public class Main extends Activity {
       return gp.edit().putString("out-" + entryId, target.toString()).commit();
     } catch (Exception ex) {
       return false;
+    }
+  }
+
+  /**
+   * Reusable 4-mode split editor: Equal | Exact Baht | Percent (%) | Items + Shared (SC/VAT).
+   * Outputs either equal comma-separated names ("Palm,Kun") or cent-exact canonical custom splits
+   * ("Palm=300.00,Kun=200.00").
+   */
+  final class SplitController {
+    static final int MODE_EQUAL = 0;
+    static final int MODE_EXACT = 1;
+    static final int MODE_PERCENT = 2;
+    static final int MODE_SHARED = 3;
+
+    final List<String> roster = new ArrayList<>();
+    final Set<String> selected = new LinkedHashSet<>();
+    final Map<String, String> exactInputs = new LinkedHashMap<>();
+    final Map<String, String> pctInputs = new LinkedHashMap<>();
+    final Map<String, String> itemInputs = new LinkedHashMap<>();
+    final Map<String, EditText> liveFields = new LinkedHashMap<>();
+    final Map<String, TextView> livePreviews = new LinkedHashMap<>();
+    final Set<String> touched = new HashSet<>();
+
+    int mode = MODE_EQUAL;
+    boolean sharedProportional = true;
+    boolean internalEdit = false;
+
+    final TextView badgeView;
+    final FlowLayout memberChips;
+    final FlowLayout modeChips;
+    final LinearLayout customBox;
+    TextView sharedInfoView;
+    final java.util.function.LongSupplier totalSupplier;
+
+    SplitController(
+        LinearLayout container,
+        List<String> initialRoster,
+        long initialTotalCents,
+        String initialSplit,
+        java.util.function.LongSupplier totalSupplier) {
+      this.totalSupplier = totalSupplier;
+
+      LinearLayout hdr = row();
+      hdr.setPadding(dp(4), dp(2), dp(4), dp(4));
+      TextView lbl = new TextView(Main.this);
+      lbl.setText(t("ใครหารบ้าง", "Split with"));
+      lbl.setTextSize(12.5f);
+      lbl.setTextColor(0xff46534e);
+      lbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+      hdr.addView(lbl, new LinearLayout.LayoutParams(0, -2, 1));
+      this.badgeView = badge(hdr, "", 0xffe6f4ef, 0xff006b5b);
+      container.addView(hdr, -1, -2);
+
+      this.memberChips = new FlowLayout(Main.this);
+      container.addView(memberChips, -1, -2);
+
+      this.modeChips = new FlowLayout(Main.this);
+      modeChips.setPadding(0, dp(4), 0, dp(2));
+      container.addView(modeChips, -1, -2);
+
+      this.customBox = new LinearLayout(Main.this);
+      customBox.setOrientation(LinearLayout.VERTICAL);
+      LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(-1, -2);
+      cbLp.setMargins(0, dp(4), 0, dp(2));
+      container.addView(customBox, cbLp);
+
+      resetRoster(initialRoster, initialTotalCents, initialSplit);
+    }
+
+    void resetRoster(List<String> newRoster, long totalCents, String existingSplit) {
+      roster.clear();
+      if (newRoster != null) roster.addAll(newRoster);
+      selected.clear();
+      exactInputs.clear();
+      pctInputs.clear();
+      itemInputs.clear();
+      touched.clear();
+      mode = MODE_EQUAL;
+      sharedProportional = true;
+
+      if (existingSplit != null && !existingSplit.trim().isEmpty()) {
+        if (Group.isCustomSplit(existingSplit)) {
+          for (String raw : existingSplit.split(",")) {
+            String part = raw.trim();
+            int eq = part.lastIndexOf('=');
+            if (eq > 0 && eq < part.length() - 1) {
+              String nm = part.substring(0, eq).trim();
+              String val = part.substring(eq + 1).trim();
+              if (roster.contains(nm)) {
+                selected.add(nm);
+                exactInputs.put(nm, val);
+              }
+            }
+          }
+          if (selected.size() >= 2) mode = MODE_EXACT;
+        } else {
+          for (String s : existingSplit.split(",")) {
+            String nm = s.trim();
+            if (roster.contains(nm)) selected.add(nm);
+          }
+        }
+      }
+      if (selected.isEmpty()) selected.addAll(roster);
+      rebuildAll();
+    }
+
+    List<String> orderedSelected() {
+      List<String> out = new ArrayList<>();
+      for (String m : roster) if (selected.contains(m)) out.add(m);
+      return out;
+    }
+
+    private long parseCentsOrZero(String s) {
+      if (s == null || s.trim().isEmpty()) return 0;
+      String raw = s.trim().replace(",", "");
+      if (!raw.matches("\\d+(?:\\.\\d{1,2})?")) return -1;
+      try {
+        long c = new java.math.BigDecimal(raw).movePointRight(2).longValueExact();
+        return (c < 0 || c >= 100000000000L) ? -1 : c;
+      } catch (Exception ignored) {
+        return -1;
+      }
+    }
+
+    private double parseDoubleOrNeg(String s) {
+      if (s == null || s.trim().isEmpty()) return 0;
+      try {
+        double v = Double.parseDouble(s.trim().replace(",", ""));
+        return (Double.isNaN(v) || Double.isInfinite(v) || v < 0) ? -1 : v;
+      } catch (Exception ignored) {
+        return -1;
+      }
+    }
+
+    private String fmtPlain(long c) {
+      return java.math.BigDecimal.valueOf(Math.max(0, c), 2).toPlainString();
+    }
+
+    private String fmtPct(double v) {
+      if (Math.abs(v - Math.rint(v)) < 0.005) return String.valueOf(Math.round(v));
+      return String.format(Locale.US, "%.2f", v);
+    }
+
+    private void seedModeDefaults(int newMode) {
+      List<String> sel = orderedSelected();
+      int n = sel.size();
+      if (n < 2) return;
+      touched.clear();
+      if (newMode == MODE_EXACT) {
+        boolean hasAny = false;
+        for (String m : sel) if (!exactInputs.getOrDefault(m, "").trim().isEmpty()) hasAny = true;
+        if (!hasAny) {
+          long tot = Math.max(0, totalSupplier.getAsLong());
+          for (int i = 0; i < n; i++) {
+            long part = tot / n + (i < tot % n ? 1 : 0);
+            exactInputs.put(sel.get(i), tot > 0 ? fmtPlain(part) : "");
+          }
+        }
+      } else if (newMode == MODE_PERCENT) {
+        boolean hasAny = false;
+        for (String m : sel) if (!pctInputs.getOrDefault(m, "").trim().isEmpty()) hasAny = true;
+        if (!hasAny) {
+          long baseBp = 10000L / n;
+          long rem = 10000L % n;
+          for (int i = 0; i < n; i++) {
+            double p = (baseBp + (i < rem ? 1 : 0)) / 100.0;
+            pctInputs.put(sel.get(i), fmtPct(p));
+          }
+        }
+      }
+    }
+
+    void rebuildAll() {
+      memberChips.removeAllViews();
+      for (String id : roster) {
+        boolean act = selected.contains(id);
+        m3Chip(
+            memberChips,
+            id,
+            act,
+            () -> {
+              if (act && selected.size() > 1) selected.remove(id);
+              else selected.add(id);
+              if (selected.size() < 2) mode = MODE_EQUAL;
+              touched.clear();
+              rebuildAll();
+            });
+      }
+
+      modeChips.removeAllViews();
+      if (selected.size() >= 2) {
+        modeChips.setVisibility(View.VISIBLE);
+        String[] labels = {
+          t("เท่ากัน", "Equal"),
+          t("ระบุยอด ฿", "Exact ฿"),
+          t("เปอร์เซ็นต์ %", "Percent %"),
+          t("แยกของ+ส่วนกลาง", "Items+Shared")
+        };
+        for (int i = 0; i < labels.length; i++) {
+          int mIdx = i;
+          m3Chip(
+              modeChips,
+              labels[i],
+              mode == mIdx,
+              () -> {
+                if (mode == mIdx) return;
+                mode = mIdx;
+                seedModeDefaults(mIdx);
+                rebuildAll();
+              });
+        }
+      } else {
+        modeChips.setVisibility(View.GONE);
+      }
+
+      rebuildCustomFields();
+      updateMath();
+    }
+
+    private void rebuildCustomFields() {
+      customBox.removeAllViews();
+      liveFields.clear();
+      livePreviews.clear();
+      sharedInfoView = null;
+      List<String> sel = orderedSelected();
+      if (mode == MODE_EQUAL || sel.size() < 2) {
+        customBox.setVisibility(View.GONE);
+        return;
+      }
+      customBox.setVisibility(View.VISIBLE);
+      customBox.setPadding(dp(10), dp(8), dp(10), dp(8));
+      style(customBox, 0xfff5faf8, 14, 0xffd7e7e0);
+
+      if (mode == MODE_SHARED) {
+        sharedInfoView = new TextView(Main.this);
+        sharedInfoView.setTextSize(12);
+        sharedInfoView.setTextColor(0xff005144);
+        sharedInfoView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        sharedInfoView.setPadding(dp(2), 0, dp(2), dp(4));
+        customBox.addView(sharedInfoView, -1, -2);
+
+        FlowLayout shToggle = new FlowLayout(Main.this);
+        shToggle.setPadding(0, 0, 0, dp(4));
+        m3Chip(
+            shToggle,
+            t("ตามสัดส่วน (SC/VAT)", "Proportional (SC/VAT)"),
+            sharedProportional,
+            () -> {
+              if (!sharedProportional) {
+                sharedProportional = true;
+                rebuildCustomFields();
+                updateMath();
+              }
+            });
+        m3Chip(
+            shToggle,
+            t("หารส่วนกลางเท่ากัน", "Split shared evenly"),
+            !sharedProportional,
+            () -> {
+              if (sharedProportional) {
+                sharedProportional = false;
+                rebuildCustomFields();
+                updateMath();
+              }
+            });
+        customBox.addView(shToggle, -1, -2);
+
+        TextView hint = new TextView(Main.this);
+        hint.setText(
+            t(
+                "ใส่ยอดของแต่ละคน ส่วนต่างที่เหลือระบบจะบวกเพิ่มให้ครบยอดบิลอัตโนมัติ",
+                "Enter each person's subtotal; remaining SC/VAT or shared items are added automatically."));
+        hint.setTextSize(11);
+        hint.setTextColor(0xff55635d);
+        hint.setPadding(dp(2), 0, dp(2), dp(6));
+        customBox.addView(hint, -1, -2);
+      }
+
+      Map<String, String> store =
+          mode == MODE_EXACT ? exactInputs : (mode == MODE_PERCENT ? pctInputs : itemInputs);
+
+      for (String mId : sel) {
+        LinearLayout r = row();
+        r.setPadding(dp(2), dp(4), dp(2), dp(4));
+
+        TextView nameTv = new TextView(Main.this);
+        nameTv.setText(mId);
+        nameTv.setTextSize(13.5f);
+        nameTv.setTextColor(0xff141d1a);
+        nameTv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        r.addView(nameTv, new LinearLayout.LayoutParams(0, -2, 1));
+
+        if (mode == MODE_PERCENT || mode == MODE_SHARED) {
+          TextView pv = new TextView(Main.this);
+          pv.setTextSize(12);
+          pv.setTextColor(0xff006b5b);
+          pv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          pv.setPadding(dp(4), 0, dp(8), 0);
+          r.addView(pv, -2, -2);
+          livePreviews.put(mId, pv);
+        }
+
+        EditText et = new EditText(Main.this);
+        et.setInputType(
+            android.text.InputType.TYPE_CLASS_NUMBER
+                | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        et.setText(store.getOrDefault(mId, ""));
+        et.setHint(mode == MODE_PERCENT ? "0" : "0.00");
+        et.setTextSize(14);
+        et.setTextColor(0xff141d1a);
+        et.setGravity(Gravity.END);
+        et.setSingleLine();
+        et.setPadding(dp(10), dp(6), dp(10), dp(6));
+        style(et, 0xffffffff, 10, 0xffc6d7d0);
+        int fieldW = mode == MODE_PERCENT ? dp(74) : dp(104);
+        r.addView(et, new LinearLayout.LayoutParams(fieldW, -2));
+
+        TextView unit = new TextView(Main.this);
+        unit.setText(mode == MODE_PERCENT ? " %" : " ฿");
+        unit.setTextSize(13);
+        unit.setTextColor(0xff46534e);
+        r.addView(unit, -2, -2);
+
+        et.addTextChangedListener(
+            new android.text.TextWatcher() {
+              public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+              public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+              public void afterTextChanged(android.text.Editable s) {
+                if (internalEdit) return;
+                store.put(mId, s.toString().trim());
+                touched.add(mId);
+                autoFillRemaining(mId);
+                updateMath();
+              }
+            });
+        liveFields.put(mId, et);
+        customBox.addView(r, -1, -2);
+      }
+    }
+
+    private void autoFillRemaining(String editedMember) {
+      List<String> sel = orderedSelected();
+      int n = sel.size();
+      if (n < 2) return;
+      if (mode == MODE_EXACT) {
+        long tot = totalSupplier.getAsLong();
+        if (tot <= 0) return;
+        String target = findAutoFillTarget(sel, editedMember);
+        if (target == null) return;
+        long sumOthers = 0;
+        for (String m : sel) {
+          if (m.equals(target)) continue;
+          long c = parseCentsOrZero(exactInputs.get(m));
+          if (c < 0) return;
+          sumOthers += c;
+        }
+        long rem = Math.max(0, tot - sumOthers);
+        String nextText = fmtPlain(rem);
+        exactInputs.put(target, nextText);
+        EditText tf = liveFields.get(target);
+        if (tf != null && !nextText.equals(tf.getText().toString())) {
+          internalEdit = true;
+          tf.setText(nextText);
+          internalEdit = false;
+        }
+      } else if (mode == MODE_PERCENT) {
+        String target = findAutoFillTarget(sel, editedMember);
+        if (target == null) return;
+        double sumOthers = 0;
+        for (String m : sel) {
+          if (m.equals(target)) continue;
+          double v = parseDoubleOrNeg(pctInputs.get(m));
+          if (v < 0) return;
+          sumOthers += v;
+        }
+        double rem = Math.max(0, 100.0 - sumOthers);
+        String nextText = fmtPct(rem);
+        pctInputs.put(target, nextText);
+        EditText tf = liveFields.get(target);
+        if (tf != null && !nextText.equals(tf.getText().toString())) {
+          internalEdit = true;
+          tf.setText(nextText);
+          internalEdit = false;
+        }
+      }
+    }
+
+    private String findAutoFillTarget(List<String> sel, String editedMember) {
+      if (sel.size() == 2) {
+        return sel.get(0).equals(editedMember) ? sel.get(1) : sel.get(0);
+      }
+      String untouched = null;
+      int untouchedCnt = 0;
+      for (String m : sel) {
+        if (!touched.contains(m)) {
+          untouched = m;
+          untouchedCnt++;
+        }
+      }
+      return untouchedCnt == 1 && !editedMember.equals(untouched) ? untouched : null;
+    }
+
+    private void setBadge(String text, int bg, int fg) {
+      badgeView.setText(text);
+      style(badgeView, bg, 12, 0);
+      badgeView.setTextColor(fg);
+    }
+
+    void updateMath() {
+      long tot = Math.max(0, totalSupplier.getAsLong());
+      List<String> sel = orderedSelected();
+      int n = Math.max(1, sel.size());
+      if (mode == MODE_EQUAL || n < 2) {
+        setBadge(
+            n == 1
+                ? t("จ่ายคนเดียว", "Solo")
+                : (tot > 0
+                    ? t(
+                        "หาร " + n + " คน • คนละ " + baht(tot / n),
+                        "Split " + n + " • " + baht(tot / n) + " each")
+                    : t("หาร " + n + " คน", "Split " + n)),
+            0xffe6f4ef,
+            0xff006b5b);
+        return;
+      }
+
+      if (mode == MODE_EXACT) {
+        long sum = 0;
+        boolean bad = false;
+        for (String m : sel) {
+          long c = parseCentsOrZero(exactInputs.get(m));
+          if (c < 0) bad = true;
+          else sum += c;
+        }
+        if (bad || tot <= 0) {
+          setBadge(t("ระบุยอดแต่ละคน", "Enter amounts"), 0xffe8f1ed, 0xff46534e);
+        } else if (sum == tot) {
+          setBadge(t("✓ ครบ " + baht(tot), "✓ Full " + baht(tot)), 0xffe6f4ef, 0xff006b5b);
+        } else if (sum < tot) {
+          setBadge(t("ขาด " + baht(tot - sum), "Left " + baht(tot - sum)), 0xfffff3e0, 0xffb25000);
+        } else {
+          setBadge(t("เกิน " + baht(sum - tot), "Over " + baht(sum - tot)), 0xfffdecea, 0xffba1a1a);
+        }
+      } else if (mode == MODE_PERCENT) {
+        double[] pcts = new double[n];
+        double sumP = 0;
+        boolean bad = false;
+        for (int i = 0; i < n; i++) {
+          double v = parseDoubleOrNeg(pctInputs.get(sel.get(i)));
+          if (v < 0) bad = true;
+          else {
+            pcts[i] = v;
+            sumP += v;
+          }
+        }
+        long[] calc = (!bad && tot > 0) ? Group.splitByPercent(tot, pcts) : null;
+        for (int i = 0; i < n; i++) {
+          TextView pv = livePreviews.get(sel.get(i));
+          if (pv != null) pv.setText(calc != null ? "→ " + baht(calc[i]) : "");
+        }
+        if (bad) {
+          setBadge(t("ตรวจ %", "Check %"), 0xfffdecea, 0xffba1a1a);
+        } else if (Math.abs(sumP - 100.0) <= 0.05) {
+          setBadge(t("✓ ครบ 100%", "✓ 100%"), 0xffe6f4ef, 0xff006b5b);
+        } else if (sumP < 100.0) {
+          setBadge(t("ขาด " + fmtPct(100.0 - sumP) + "%", "Left " + fmtPct(100.0 - sumP) + "%"), 0xfffff3e0, 0xffb25000);
+        } else {
+          setBadge(t("เกิน " + fmtPct(sumP - 100.0) + "%", "Over " + fmtPct(sumP - 100.0) + "%"), 0xfffdecea, 0xffba1a1a);
+        }
+      } else if (mode == MODE_SHARED) {
+        long[] pers = new long[n];
+        long pSum = 0;
+        boolean bad = false;
+        for (int i = 0; i < n; i++) {
+          long c = parseCentsOrZero(itemInputs.get(sel.get(i)));
+          if (c < 0) bad = true;
+          else {
+            pers[i] = c;
+            pSum += c;
+          }
+        }
+        long shared = tot - pSum;
+        long[] calc = (!bad && tot > 0 && pSum <= tot)
+            ? Group.splitByItemsAndShared(tot, pers, sharedProportional)
+            : null;
+        for (int i = 0; i < n; i++) {
+          TextView pv = livePreviews.get(sel.get(i));
+          if (pv != null) pv.setText(calc != null ? "→ " + baht(calc[i]) : "");
+        }
+        if (sharedInfoView != null) {
+          if (tot <= 0) {
+            sharedInfoView.setText(t("กรอกยอดรวมด้านบนก่อน", "Enter total amount above first"));
+          } else if (shared >= 0) {
+            sharedInfoView.setText(
+                t(
+                    "ส่วนกลาง / SC+VAT: " + baht(shared),
+                    "Shared / SC+VAT: " + baht(shared)));
+          } else {
+            sharedInfoView.setText(
+                t(
+                    "⚠ ยอดส่วนตัวเกินยอดรวม " + baht(-shared),
+                    "⚠ Subtotals exceed total by " + baht(-shared)));
+          }
+        }
+        if (bad || tot <= 0) {
+          setBadge(t("แยกของ+ส่วนกลาง", "Items+Shared"), 0xffe8f1ed, 0xff46534e);
+        } else if (shared >= 0) {
+          setBadge(
+              t("ส่วนกลาง " + baht(shared), "Shared " + baht(shared)), 0xffe6f4ef, 0xff006b5b);
+        } else {
+          setBadge(t("เกิน " + baht(-shared), "Over " + baht(-shared)), 0xfffdecea, 0xffba1a1a);
+        }
+      }
+    }
+
+    /**
+     * Builds the canonical split string ("Palm,Kun" or "Palm=300.00,Kun=200.00"), or returns ""
+     * and sets errOut[0] to a localized validation message.
+     */
+    String buildSplitOrError(long totalCents, String[] errOut) {
+      List<String> sel = orderedSelected();
+      if (sel.isEmpty()) {
+        errOut[0] = t("เลือกคนหารอย่างน้อย 1 คน", "Select at least 1 person to split with");
+        return "";
+      }
+      if (mode == MODE_EQUAL || sel.size() == 1) {
+        return String.join(",", sel);
+      }
+      if (totalCents <= 0) {
+        errOut[0] = t("กรุณากรอกยอดเงินก่อน", "Please enter an amount first");
+        return "";
+      }
+      Map<String, Long> shares = new LinkedHashMap<>();
+      if (mode == MODE_EXACT) {
+        long sum = 0;
+        for (String m : sel) {
+          long c = parseCentsOrZero(exactInputs.get(m));
+          if (c < 0) {
+            errOut[0] = t("ยอดหารของ " + m + " ไม่ถูกต้อง", "Invalid share for " + m);
+            return "";
+          }
+          if (c > 0) shares.put(m, c);
+          sum += c;
+        }
+        if (shares.isEmpty() || sum != totalCents) {
+          errOut[0] =
+              t(
+                  "ผลรวมยอดแต่ละคน (" + baht(sum) + ") ต้องเท่ากับยอดรวม (" + baht(totalCents) + ")",
+                  "Sum of shares (" + baht(sum) + ") must equal total (" + baht(totalCents) + ")");
+          return "";
+        }
+        return Group.formatCustomSplit(shares, roster);
+      }
+      if (mode == MODE_PERCENT) {
+        double[] pcts = new double[sel.size()];
+        double sumP = 0;
+        for (int i = 0; i < sel.size(); i++) {
+          double v = parseDoubleOrNeg(pctInputs.get(sel.get(i)));
+          if (v < 0) {
+            errOut[0] = t("กรุณาตรวจค่าเปอร์เซ็นต์", "Please check percentage values");
+            return "";
+          }
+          pcts[i] = v;
+          sumP += v;
+        }
+        long[] calc = Group.splitByPercent(totalCents, pcts);
+        if (calc == null) {
+          errOut[0] =
+              t(
+                  "ผลรวมเปอร์เซ็นต์ (" + fmtPct(sumP) + "%) ต้องเท่ากับ 100%",
+                  "Percentages (" + fmtPct(sumP) + "%) must sum to 100%");
+          return "";
+        }
+        for (int i = 0; i < sel.size(); i++) if (calc[i] > 0) shares.put(sel.get(i), calc[i]);
+        return Group.formatCustomSplit(shares, roster);
+      }
+      // MODE_SHARED
+      long[] pers = new long[sel.size()];
+      long pSum = 0;
+      for (int i = 0; i < sel.size(); i++) {
+        long c = parseCentsOrZero(itemInputs.get(sel.get(i)));
+        if (c < 0) {
+          errOut[0] = t("ยอดของ " + sel.get(i) + " ไม่ถูกต้อง", "Invalid subtotal for " + sel.get(i));
+          return "";
+        }
+        pers[i] = c;
+        pSum += c;
+      }
+      if (pSum > totalCents) {
+        errOut[0] =
+            t(
+                "ยอดส่วนตัวรวม (" + baht(pSum) + ") เกินยอดบิล (" + baht(totalCents) + ")",
+                "Personal subtotals (" + baht(pSum) + ") exceed total (" + baht(totalCents) + ")");
+        return "";
+      }
+      long[] calc = Group.splitByItemsAndShared(totalCents, pers, sharedProportional);
+      if (calc == null) {
+        errOut[0] = t("คำนวณยอดหารไม่สำเร็จ", "Could not compute split");
+        return "";
+      }
+      for (int i = 0; i < sel.size(); i++) if (calc[i] > 0) shares.put(sel.get(i), calc[i]);
+      return Group.formatCustomSplit(shares, roster);
     }
   }
 }

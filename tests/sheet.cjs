@@ -301,6 +301,105 @@ assert.ok(rn2.ok&&rn2.groupName==='บ้านเรา 2027 ใหม่'&&rn2
 assert.equal(renamedSheetTitle,'บ้านเรา 2027 ใหม่');
 console.log('Personal Hub renameGroup (in-app and sheet file) passed');
 
+// Custom unequal splits: validation, save, rename preservation, computeTransfers, and Calc auto-upgrade
+const csNorm=ctx.normalize({...direct,id:'cs-row-0001',amount:'500',paid_by:'ปาล์ม',split:'ปาล์ม=300,เมย์=200.00'},names);
+assert.equal(csNorm.split,'ปาล์ม=300.00,เมย์=200.00');
+// Single-member custom split collapses to plain name
+assert.equal(ctx.normalize({...direct,id:'cs-row-0002',amount:'500',paid_by:'ปาล์ม',split:'เมย์=500'},names).split,'เมย์');
+// Reject sum mismatch, duplicate, zero, custom settlement, custom transfer
+assert.throws(()=>ctx.normalize({...direct,id:'cs-bad-0001',amount:'500',paid_by:'ปาล์ม',split:'ปาล์ม=300,เมย์=100'},names));
+assert.throws(()=>ctx.normalize({...direct,id:'cs-bad-0002',amount:'500',paid_by:'ปาล์ม',split:'ปาล์ม=300,ปาล์ม=200'},names));
+assert.throws(()=>ctx.normalize({...direct,id:'cs-bad-0003',amount:'500',paid_by:'ปาล์ม',split:'ปาล์ม=500,เมย์=0'},names));
+assert.throws(()=>ctx.normalize({...direct,id:'cs-bad-0004',type:'settlement',amount:'200',paid_by:'เมย์',split:'ปาล์ม=200'},names));
+assert.throws(()=>ctx.normalize({...direct,id:'cs-bad-0005',type:'transfer',amount:'200',paid_by:'ปาล์ม',split:'ปาล์ม=200'},names));
+
+// computeTransfers with custom split
+const csTransfers=ctx.computeTransfers([
+ {type:'expense',status:'active',amount:'500.00',paid_by:'ปาล์ม',split:'ปาล์ม=300.00,เมย์=200.00'},
+ {type:'expense',status:'active',amount:'1177.00',paid_by:'เมย์',split:'ปาล์ม=470.80,เมย์=706.20'}
+],['ปาล์ม','เมย์','ฝน']);
+// Palm net: +500 - 300 - 470.80 = -270.80; May net: +1177 - 200 - 706.20 = +270.80
+assert.equal(JSON.stringify(csTransfers),JSON.stringify([{from:'ปาล์ม',to:'เมย์',amount:'270.80'}]));
+
+// Member rename preserves "=amount" in custom split cells
+let csCells=[['เมย์','เมย์=200.00,ปาล์ม=300.00'],['ปาล์ม','ปาล์ม,เมย์']];
+const csFakeRename={getLastRow:()=>3,getParent:()=>ss,getRange:()=>({
+ getValues:()=>csCells,getFormulas:()=>[['',''],['','']],clearDataValidations(){},setValues:v=>csCells=v
+})};
+const csRenameList=[{name:'ปาล์ม',email:'owner@gmail.com'},{name:'เมย์',email:'may@gmail.com'}];
+ctx.rename(csFakeRename,csRenameList,{previous:'เมย์',name:'กุน'});
+assert.equal(JSON.stringify(csCells),JSON.stringify([['กุน','กุน=200.00,ปาล์ม=300.00'],['ปาล์ม','ปาล์ม,กุน']]));
+
+// showMembers allows invalid (free-form) values ONLY on column G (split)
+const dvAllowFlags={};
+const dvTx={
+ getMaxRows:()=>501,
+ getRange:(r,c)=>({setDataValidation:rule=>{dvAllowFlags[c]=rule.allowInvalid}})
+};
+const dvBook={
+ getSheetByName:n=>n==='Transactions'?dvTx:n==='Members'?{getRange:()=>({setValues(){}})}:null
+};
+const ctx2=vm.createContext({Utilities:{getUuid:()=>require('node:crypto').randomUUID()}});
+vm.runInContext(fs.readFileSync('backend/Code.gs','utf8'),ctx2);
+let storage2={};
+ctx2.PropertiesService={getScriptProperties:()=>({setProperty:(k,v)=>storage2[k]=v,getProperty:k=>storage2[k],deleteProperty:k=>delete storage2[k]})};
+ctx2.SpreadsheetApp={
+ newDataValidation:()=>({requireValueInList:()=>({setAllowInvalid:flag=>({build:()=>({allowInvalid:flag})})})}),
+ flush(){}
+};
+ctx2.LockService={getScriptLock:()=>({waitLock(){},releaseLock(){}})};
+ctx2.showMembers(dvBook,[{name:'ปาล์ม'},{name:'กุน'}],500);
+assert.equal(dvAllowFlags[7],true);  // column G (split) allows custom "Name=Amount"
+assert.equal(dvAllowFlags[6],false); // column F (paid_by) remains strict
+assert.equal(dvAllowFlags[3],false); // column C (type) remains strict
+
+// Automatic one-time Calc formula upgrade triggered on first custom split save
+let calcAFormulas=null,calcCGFormulas=null,calcWrites=0;
+const csCalcSheet={
+ getMaxRows:()=>11,
+ getRange:(r,c,h,w)=>({
+  setFormulas:f=>{
+   calcWrites++;
+   if(c===1&&w===1)calcAFormulas=f;
+   if(c===3&&w===5)calcCGFormulas=f;
+  }
+ })
+};
+const csTxRows=[];
+const csAutoBook={
+ getId:()=>'calc-auto-ss',
+ getSheetByName:n=>n==='Transactions'?csAutoTx:n==='Calc'?csCalcSheet:n==='Members'?{getRange:()=>({setValues(){}})}:null
+};
+const csAutoTx={
+ getLastRow:()=>csTxRows.length+1,
+ getMaxRows:()=>11,
+ getParent:()=>csAutoBook,
+ getRange:(r,c)=>({
+  getValues:()=>csTxRows.map(x=>x.slice()),
+  setValues:([v])=>{csTxRows[r-2]=v},
+  setValue:v=>{csTxRows[r-2][c-1]=v},
+  setDataValidation(){}
+ })
+};
+const csAutoNames=['ปาล์ม','กุน'];
+// Equal split save must NOT trigger Calc upgrade
+assert.ok(ctx2.save(csAutoTx,ctx2.read(csAutoTx,csAutoNames),{id:'auto-eq-0001',date:'2026-12-31',type:'expense',description:'กาแฟ',amount:'100.00',paid_by:'ปาล์ม',split:'ปาล์ม,กุน',category:'อาหาร',note:'',status:'active',payment_method:'เงินสด',bank:'',source:'App'},'',10).ok);
+assert.equal(calcWrites,0);
+assert.equal(storage2['CUSTOM_SPLIT_CALC_calc-auto-ss'],undefined);
+// First custom split save MUST trigger Calc upgrade once
+assert.ok(ctx2.save(csAutoTx,ctx2.read(csAutoTx,csAutoNames),{id:'auto-cs-0002',date:'2026-12-31',type:'expense',description:'หมูกระทะ',amount:'500.00',paid_by:'ปาล์ม',split:'ปาล์ม=300.00,กุน=200.00',category:'อาหาร',note:'',status:'active',payment_method:'โอนเงิน',bank:'SCB',source:'App'},'',10).ok);
+assert.equal(calcWrites,2);
+assert.equal(storage2['CUSTOM_SPLIT_CALC_calc-auto-ss'],'1');
+assert.equal(calcAFormulas.length,10);
+assert.equal(calcCGFormulas.length,10);
+assert.equal(calcCGFormulas[0].length,5);
+assert.ok(calcAFormulas[0][0].includes('FIND("=",M2)')&&calcAFormulas[0][0].includes('Transactions!E2'));
+assert.ok(calcCGFormulas[0][0].includes('FIND("=",M2)')&&calcCGFormulas[0][0].includes('Members!A2'));
+// Second custom split save must skip redundant Calc rewrite
+assert.ok(ctx2.save(csAutoTx,ctx2.read(csAutoTx,csAutoNames),{id:'auto-cs-0003',date:'2026-12-31',type:'expense',description:'ชาบู',amount:'600.00',paid_by:'กุน',split:'ปาล์ม=250.00,กุน=350.00',category:'อาหาร',note:'',status:'active',payment_method:'โอนเงิน',bank:'KBank',source:'App'},'',10).ok);
+assert.equal(calcWrites,2);
+console.log('Custom unequal splits, rename preservation, allowInvalid, and Calc auto-upgrade passed');
+
 
 
 
