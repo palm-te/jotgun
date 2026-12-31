@@ -480,6 +480,35 @@ public class Main extends Activity {
         .show();
   }
 
+  void migrateLegacyDialog() {
+    LinearLayout l = col();
+    muted(
+        l,
+        t(
+            "ย้ายกลุ่มเดิมเข้าสู่ Personal Hub โดยใช้ไฟล์ Google Sheets เดิม ข้อมูลและหมวดหมู่เดิมอยู่ครบ 100% สมาชิกทุกคนใช้งานต่อได้ทันทีโดยไม่ต้องส่งลิงก์เชิญใหม่\n\nปลดล็อก: ขึ้นชีตใหม่เมื่อใกล้เต็ม 5,000 แถว, สร้างหลายกลุ่ม และเลือกโฟลเดอร์ Google Drive",
+            "Moves this legacy group into Personal Hub using your exact same Google Sheet. All data and categories stay intact, and members continue syncing automatically with no re-invite needed.\n\nUnlocks: in-app sheet rollover at 5,000 rows, multiple groups, and Drive folder selection."),
+        13);
+    String curName = Groups.active(this).name;
+    EditText nameField = field(l, t("ชื่อกลุ่ม", "Group name"), curName);
+    muted(
+        l,
+        t(
+            "หมายเหตุ: ต้องอัปเดตและ Deploy ไฟล์ Code.gs รุ่นล่าสุด (0.5.9+) ก่อนกดย้าย",
+            "Note: Requires deploying the latest Code.gs (0.5.9+) first."),
+        12);
+    new AlertDialog.Builder(this)
+        .setTitle(t("ย้ายเข้า Personal Hub", "Move to Personal Hub"))
+        .setView(l)
+        .setPositiveButton(
+            t("ย้ายเลย", "Move now"),
+            (d, w) -> {
+              String nn = str(nameField).isEmpty() ? curName : str(nameField);
+              task(() -> Sync.migrateLegacyToHub(this, p, nn));
+            })
+        .setNegativeButton(t("ยกเลิก", "Cancel"), null)
+        .show();
+  }
+
   void localNames() {
     LinearLayout l = col();
     String[] original = names();
@@ -992,6 +1021,9 @@ public class Main extends Activity {
         () -> {
           try {
             status = Sync.run(p);
+            String remoteName = p.getString("groupName", "");
+            if (!remoteName.isEmpty())
+              Groups.updateName(getApplicationContext(), Groups.activeId(getApplicationContext()), remoteName);
           } catch (Exception e) {
             status =
                 t(
@@ -2349,8 +2381,8 @@ public class Main extends Activity {
         int maxRows = p.getInt("maxRows", 500);
         if (groupMode
             && p.getBoolean("owner", false)
-            && !p.getString("hubGroup", "").isEmpty()
             && rows.size() >= (int) (maxRows * 0.85)) {
+          boolean isHubGrp = !p.getString("hubGroup", "").isEmpty();
           LinearLayout warn = card();
           badge(warn, t("ชีตใกล้เต็ม", "Sheet nearly full"), 0xfffef1df, 0xffb25e09);
           muted(
@@ -2359,7 +2391,14 @@ public class Main extends Activity {
                   "ใช้ไปแล้ว " + rows.size() + " / " + maxRows + " รายการ แนะนำขึ้นชีตใหม่",
                   "Used " + rows.size() + " / " + maxRows + " entries. Consider rolling over to a new sheet."),
               13);
-          tonalButton(warn, t("ขึ้นชีตใหม่", "New sheet"), this::rolloverDialog);
+          if (isHubGrp) {
+            tonalButton(warn, t("ขึ้นชีตใหม่", "New sheet"), this::rolloverDialog);
+          } else {
+            tonalButton(
+                warn,
+                t("ย้ายเข้า Hub เพื่อขึ้นชีตใหม่", "Move to Hub to roll over"),
+                this::migrateLegacyDialog);
+          }
         }
         button(body, t("＋ เพิ่มรายการ", "＋ Add entry"), () -> edit(new JSONObject()));
       } else if (tab == 1) {
@@ -2780,9 +2819,16 @@ public class Main extends Activity {
                   "ชีตปัจจุบัน: " + rows.size() + " / " + maxR + " รายการ",
                   "Sheet usage: " + rows.size() + " / " + maxR + " entries"),
               12.5f);
-          if (p.getBoolean("owner", false) && !p.getString("hubGroup", "").isEmpty())
-            subtleButton(
-                hubCard, t("ขึ้นชีตใหม่", "New sheet"), this::rolloverDialog);
+          if (p.getBoolean("owner", false)) {
+            if (!p.getString("hubGroup", "").isEmpty()) {
+              subtleButton(hubCard, t("ขึ้นชีตใหม่", "New sheet"), this::rolloverDialog);
+            } else {
+              tonalButton(
+                  hubCard,
+                  t("ย้ายกลุ่มนี้เข้า Personal Hub", "Move group to Personal Hub"),
+                  this::migrateLegacyDialog);
+            }
+          }
           try {
             JSONArray arch = new JSONArray(p.getString("archives", "[]"));
             if (arch.length() > 0) {

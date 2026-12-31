@@ -352,6 +352,52 @@ function rolloverGroup(p,g,q){
  saveHubGroups(gs);
  return {ok:true,sheetId:newSs.getId(),archives:target.archives,carried:transfers.length}
 }
+function migrateLegacyToHubImpl(p,q){
+ const legacyId=p.getProperty('SPREADSHEET_ID');
+ const list=members();
+ check(legacyId&&list.length,'ไม่พบกลุ่มเดิม');
+ const gs=hubGroups();
+ const existingGid=p.getProperty('LEGACY_HUB_GROUP')||'';
+ const existing=existingGid?gs.find(x=>x.id===existingGid):gs.find(x=>x.sheetId===legacyId);
+ const ownerEmail=list[0].email;
+ if(!p.getProperty('HUB_OWNER'))p.setProperty('HUB_OWNER',ownerEmail);
+ let hubToken=p.getProperty('HUB_TOKEN')||'';
+ if(!hubToken){hubToken=randomKey();p.setProperty('HUB_TOKEN',hubToken)}
+ if(existing){
+  if(!existingGid)p.setProperty('LEGACY_HUB_GROUP',existing.id);
+  let ownerTok=p.getProperty('SESSION_'+existing.id+'_'+ownerEmail)||p.getProperty('SESSION_'+ownerEmail)||'';
+  if(!ownerTok){ownerTok=randomKey();p.setProperty('SESSION_'+existing.id+'_'+ownerEmail,ownerTok)}
+  return {ok:true,alreadyMigrated:true,hubToken,group:{id:existing.id,name:existing.name,sheetId:existing.sheetId,member:list[0].name,token:ownerTok,maxRows:MAX_ROWS}}
+ }
+ const t=sheetById(legacyId),ss=t.getParent();
+ expandSheetTo5000(p,t,ss,list);
+ let folderId='root';
+ try{
+  const f=DriveApp.getFileById(legacyId);
+  if(f&&f.getParents){
+   const parents=f.getParents();
+   if(parents&&parents.hasNext())folderId=parents.next().getId();
+  }
+ }catch(ignored){}
+ const rawName=String((q&&q.groupName)||'').trim();
+ const fallbackName=(ss.getName&&ss.getName())||'กลุ่มหลัก';
+ const gName=(rawName||fallbackName).slice(0,60);
+ const gid='g'+Utilities.getUuid().replace(/-/g,'').slice(0,12);
+ const copiedMembers=list.map(x=>({name:x.name,email:x.email}));
+ for(const m of copiedMembers){
+  const oldTok=p.getProperty('SESSION_'+m.email);
+  if(oldTok)p.setProperty('SESSION_'+gid+'_'+m.email,oldTok);
+ }
+ let ownerTok=p.getProperty('SESSION_'+gid+'_'+ownerEmail)||'';
+ if(!ownerTok){ownerTok=randomKey();p.setProperty('SESSION_'+gid+'_'+ownerEmail,ownerTok)}
+ gs.push({id:gid,name:gName,sheetId:legacyId,folderId,members:copiedMembers,archives:[]});
+ saveHubGroups(gs);
+ p.setProperty('LEGACY_HUB_GROUP',gid);
+ return {ok:true,alreadyMigrated:false,hubToken,group:{id:gid,name:gName,sheetId:legacyId,member:copiedMembers[0].name,token:ownerTok,maxRows:MAX_ROWS}}
+}
+function migrateLegacyToHub(){
+ return locked(()=>migrateLegacyToHubImpl(props(),{}));
+}
 function handle(q){
  check(q.schema===4,'อัปเดตแอป');
  const p=props();
@@ -369,11 +415,15 @@ function handle(q){
   check(isHubOwner(p,q.token),'เฉพาะเจ้าของ');
   return {ok:true,groups:hubGroups().map(g=>({id:g.id,name:g.name,sheetId:g.sheetId,member:g.members[0]?.name||''}))};
  }
- // Multi-group Hub path vs Legacy single-group path
- const groupObj=q.group?hubGroups().find(x=>x.id===q.group):null;
+ // Multi-group Hub path vs Legacy single-group path (with seamless auto-upgrade after migration)
+ const legacyGid=!q.group?(p.getProperty('LEGACY_HUB_GROUP')||''):'';
+ const groupObj=q.group
+  ?hubGroups().find(x=>x.id===q.group)
+  :(legacyGid?hubGroups().find(x=>x.id===legacyGid):null);
  const list=groupObj?groupObj.members:members();
  const sessionPrefix=groupObj?'SESSION_'+groupObj.id+'_':'SESSION_';
- const user=list.find(x=>q.token&&p.getProperty(sessionPrefix+x.email)===q.token);
+ const isMigratedLegacy=!!(groupObj&&p.getProperty('LEGACY_HUB_GROUP')===groupObj.id);
+ const user=list.find(x=>q.token&&(p.getProperty(sessionPrefix+x.email)===q.token||(isMigratedLegacy&&p.getProperty('SESSION_'+x.email)===q.token)));
  check(user,'ตรวจสิทธิ์');
  const t=groupObj?sheetById(groupObj.sheetId):sheet(),ss=t.getParent(),id=ss.getId(),owner=user===list[0];
  if(!owner)check(ss.getEditors().some(x=>x.getEmail().toLowerCase()===user.email),'ไม่มีสิทธิ์แก้ไข');
@@ -387,6 +437,7 @@ function handle(q){
  if(q.action==='categories')return saveCategories(p,categoryKey,q);
  if(q.action==='save')return save(t,read(t,list.map(x=>x.name)),q.record,q.base,maxRows);
  check(owner,'เฉพาะเจ้าของ');
+ if(q.action==='migrateLegacy')return migrateLegacyToHubImpl(p,q);
  if(q.action==='invite')return invite(ss,list,q,groupObj);
  if(q.action==='rename')return rename(t,list,q,groupObj);
  if(q.action==='rollover'){
@@ -447,33 +498,40 @@ function upgradeTransfer(){
  })
 }
 
+function expandSheetTo5000(p,t,ss,list,force){
+ const endRow=MAX_ROWS+1;
+ if(!force&&t.getMaxRows()>=endRow&&p.getProperty('LEGACY_MAX_ROWS')===String(MAX_ROWS))return;
+ if(t.getMaxRows()<endRow)t.insertRowsAfter(t.getMaxRows(),endRow-t.getMaxRows());
+ t.getRange(2,2,MAX_ROWS,1).setNumberFormat('@');
+ const calc=ss.getSheetByName('Calc');
+ if(calc&&calc.getMaxRows()>=501){
+  if(calc.getMaxRows()<endRow)calc.insertRowsAfter(calc.getMaxRows(),endRow-calc.getMaxRows());
+  const base=calc.getRange('A501:N501').getFormulas()[0];
+  if(base.some(Boolean)){
+   const rows=[];
+   for(let r=502;r<=endRow;r++)rows.push(base.map(f=>f?f.replace(/([A-Z])501\b/g,'$1'+r):''));
+   calc.getRange(502,1,rows.length,14).setFormulas(rows);
+  }
+ }
+ const sum=ss.getSheetByName('Summary');
+ if(sum){
+  const rg=sum.getRange('A1:D15'),fs=rg.getFormulas();
+  for(let r=0;r<fs.length;r++){
+   for(let c=0;c<fs[r].length;c++){
+    if(fs[r][c]&&/(501|2501)\b/.test(fs[r][c]))sum.getRange(r+1,c+1).setFormula(fs[r][c].replace(/([A-Z])(501|2501)\b/g,'$1'+endRow));
+   }
+  }
+ }
+ if(list&&list.length)showMembers(ss,list,MAX_ROWS);
+ p.setProperty('LEGACY_MAX_ROWS',String(MAX_ROWS));
+}
+
 // Run once on an existing legacy sheet (500 or 2,500 rows) to expand Transactions, Calc, and Summary to 5,000 rows.
 function upgradeTo5000(){
  locked(()=>{
-  const p=props(),t=sheet(),ss=t.getParent(),endRow=MAX_ROWS+1;
-  if(t.getMaxRows()<endRow)t.insertRowsAfter(t.getMaxRows(),endRow-t.getMaxRows());
-  t.getRange(2,2,MAX_ROWS,1).setNumberFormat('@');
-  const calc=ss.getSheetByName('Calc');
-  if(calc&&calc.getMaxRows()>=501){
-   if(calc.getMaxRows()<endRow)calc.insertRowsAfter(calc.getMaxRows(),endRow-calc.getMaxRows());
-   const base=calc.getRange('A501:N501').getFormulas()[0];
-   if(base.some(Boolean)){
-    const rows=[];
-    for(let r=502;r<=endRow;r++)rows.push(base.map(f=>f?f.replace(/([A-Z])501\b/g,'$1'+r):''));
-    calc.getRange(502,1,rows.length,14).setFormulas(rows);
-   }
-  }
-  const sum=ss.getSheetByName('Summary');
-  if(sum){
-   const rg=sum.getRange('A1:D15'),fs=rg.getFormulas();
-   for(let r=0;r<fs.length;r++){
-    for(let c=0;c<fs[r].length;c++){
-     if(fs[r][c]&&/(501|2501)\b/.test(fs[r][c]))sum.getRange(r+1,c+1).setFormula(fs[r][c].replace(/([A-Z])(501|2501)\b/g,'$1'+endRow));
-    }
-   }
-  }
-  if(members().length)showMembers(ss,members(),MAX_ROWS);
-  p.setProperty('LEGACY_MAX_ROWS',String(MAX_ROWS));
+  const p=props(),t=sheet(),ss=t.getParent();
+  expandSheetTo5000(p,t,ss,members(),true);
  })
 }
+
 

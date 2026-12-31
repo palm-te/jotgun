@@ -316,6 +316,43 @@ class Sync {
         + run(p);
   }
 
+  static String migrateLegacyToHub(Context c, SharedPreferences p, String groupName)
+      throws Exception {
+    String url = p.getString("url", ""), token = secret(p.getString("key", ""), false);
+    JSONObject res =
+        call(
+            url,
+            token,
+            "",
+            new JSONObject()
+                .put("action", "migrateLegacy")
+                .put("id", p.getString("sheet", ""))
+                .put("groupName", groupName == null ? "" : groupName.trim()));
+    if (!res.optBoolean("ok"))
+      return I18n.t(
+          "ย้ายเข้า Personal Hub ไม่สำเร็จ • โปรดอัปเดตและ Deploy ไฟล์ Code.gs รุ่นล่าสุดก่อน",
+          "Migration failed • Please update and deploy the latest Code.gs first");
+    JSONObject g = res.getJSONObject("group");
+    String gid = g.getString("id");
+    String gName = g.optString("name", groupName == null ? "" : groupName.trim());
+    String sheetId = g.optString("sheetId", p.getString("sheet", ""));
+    String newTok = g.optString("token", "");
+    SharedPreferences.Editor ed =
+        p.edit()
+            .putString("hubGroup", gid)
+            .putString("sheet", sheetId)
+            .putInt("maxRows", g.optInt("maxRows", 5000));
+    if (!gName.isEmpty()) ed.putString("groupName", gName);
+    if (!newTok.isEmpty()) ed.putString("key", secret(newTok, true));
+    ed.commit();
+    if (!gName.isEmpty()) Groups.updateName(c, Groups.activeId(c), gName);
+    String hubToken = res.optString("hubToken", "");
+    if (!Groups.hasHub(c) && !hubToken.isEmpty() && !url.isEmpty()) {
+      Groups.saveHub(c, url, hubToken);
+    }
+    return I18n.t("ย้ายเข้า Personal Hub แล้ว ✨ • ", "Moved to Personal Hub ✨ • ") + run(p);
+  }
+
   static void receiveCategories(SharedPreferences p, JSONObject response) throws Exception {
     if (response.optJSONArray("categories") != null)
       cacheCategories(p, response.getJSONArray("categories"));
@@ -333,7 +370,8 @@ class Sync {
           "ตรวจสิทธิ์ Google Sheets หรือขอลิงก์ใหม่จากเจ้าของ",
           "Check Google Sheets access or request a new link from the owner");
     String id = q.getString("id");
-    if (hubGroup.isEmpty() && !id.equals(p.getString("sheet", id)))
+    String remoteGroup = q.optString("group", "");
+    if (hubGroup.isEmpty() && remoteGroup.isEmpty() && !id.equals(p.getString("sheet", id)))
       return I18n.t("กรุณาใช้ชีตเดิม", "Please use the original sheet");
     if (!q.has("owner"))
       return I18n.t(
@@ -349,6 +387,10 @@ class Sync {
             .putBoolean("owner", q.getBoolean("owner"))
             .putInt("maxRows", q.optInt("maxRows", 500))
             .putString("cache", q.getJSONArray("records").toString());
+    if (hubGroup.isEmpty() && !remoteGroup.isEmpty()) {
+      hubGroup = remoteGroup;
+      state.putString("hubGroup", remoteGroup);
+    }
     if (q.has("archives")) state.putString("archives", q.getJSONArray("archives").toString());
     if (!q.optString("groupName").isEmpty()) state.putString("groupName", q.optString("groupName"));
     if (before.length() > 0 && !before.toString().equals(remote.toString())) {

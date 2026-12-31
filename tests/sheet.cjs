@@ -218,4 +218,71 @@ assert.equal(sumUpdated['2,4'],'=ROUND(SUM(Calc!H2:H5001),2)');
 assert.equal(ctx.props().getProperty('LEGACY_MAX_ROWS'),'5000');
 console.log('Legacy upgradeTo5000() expansion passed');
 
+// Legacy -> Personal Hub zero-downtime migration test
+const migSheet=makeFakeSheet('legacy-mig-ss','ค่าใช้จ่ายบ้าน');
+migSheet.getName=()=>'ค่าใช้จ่ายบ้าน';
+const migEditors=[{getEmail:()=>'owner@gmail.com'},{getEmail:()=>'member@gmail.com'}];
+migSheet.getEditors=()=>migEditors;
+const migTx=migSheet.getSheetByName('Transactions');
+migTx.getRange(1,1,1,14).setValues(['id date type description amount paid_by split category note status updated_at payment_method bank source'.split(' ')]);
+migTx.getRange(2,1,1,14).setValues([['leg-tx-001','2026-12-28','expense','ค่าไฟ','300.00','A','A,B','ค่าบ้าน','','active','2026-12-28T00:00:00Z','โอนเงิน','KBank','App']]);
+ctx.DriveApp.getFileById=id=>({
+ setShareableByEditors(){},
+ moveTo(f){movedTo.push([id,f.getId()])},
+ getParents:()=>({hasNext:()=>true,next:()=>({getId:()=>'f2'})})
+});
+ctx.props().setProperty('SPREADSHEET_ID','legacy-mig-ss');
+ctx.props().setProperty('GROUP',JSON.stringify([{name:'A',email:'owner@gmail.com'},{name:'B',email:'member@gmail.com'}]));
+ctx.props().setProperty('SESSION_owner@gmail.com','tok-owner-legacy');
+ctx.props().setProperty('SESSION_member@gmail.com','tok-member-legacy');
+ctx.props().setProperty('CATEGORIES_legacy-mig-ss',JSON.stringify(['อาหาร','ค่าบ้าน']));
+ctx.props().deleteProperty('LEGACY_HUB_GROUP');
+ctx.sheet=()=>migTx;
+
+// Non-owner cannot migrate
+assert.throws(()=>ctx.handle({schema:4,action:'migrateLegacy',id:'legacy-mig-ss',token:'tok-member-legacy',groupName:'บ้านเรา'}),/เฉพาะเจ้าของ/);
+
+// Owner migrates legacy group into Personal Hub
+const migRes=ctx.handle({schema:4,action:'migrateLegacy',id:'legacy-mig-ss',token:'tok-owner-legacy',groupName:'บ้านเรา'});
+assert.ok(migRes.ok&&!migRes.alreadyMigrated&&migRes.hubToken);
+const migGid=migRes.group.id;
+assert.equal(migRes.group.name,'บ้านเรา');
+assert.equal(migRes.group.sheetId,'legacy-mig-ss');
+assert.equal(migRes.group.maxRows,5000);
+assert.equal(ctx.props().getProperty('LEGACY_HUB_GROUP'),migGid);
+
+// Idempotent second call does not duplicate Hub group
+const countBefore=ctx.hubGroups().length;
+const migRes2=ctx.handle({schema:4,action:'migrateLegacy',id:'legacy-mig-ss',token:'tok-owner-legacy',groupName:'บ้านเรา'});
+assert.ok(migRes2.ok&&migRes2.alreadyMigrated&&migRes2.group.id===migGid);
+assert.equal(ctx.hubGroups().length,countBefore);
+
+// Legacy member syncs WITHOUT group param and auto-receives Hub group + preserved data & categories
+const memSync1=ctx.handle({schema:4,action:'list',token:'tok-member-legacy',supportsTransfer:true});
+assert.ok(memSync1.ok);
+assert.equal(memSync1.group,migGid);
+assert.equal(memSync1.groupName,'บ้านเรา');
+assert.equal(memSync1.id,'legacy-mig-ss');
+assert.equal(memSync1.maxRows,5000);
+assert.equal(memSync1.records.length,1);
+assert.equal(JSON.stringify(memSync1.categories),JSON.stringify(['อาหาร','ค่าบ้าน']));
+
+// Owner can now roll over the migrated group to a fresh 5,000-row sheet in folder f2
+const migRoll=ctx.handle({schema:4,action:'rollover',group:migGid,id:'legacy-mig-ss',token:migRes.group.token,newName:'บ้านเรา 2027',carryForward:true});
+assert.ok(migRoll.ok&&migRoll.sheetId!=='legacy-mig-ss'&&migRoll.carried===1&&migRoll.archives.length===1);
+assert.equal(movedTo.at(-1)[1],'f2');
+createdSheets[migRoll.sheetId].getEditors=()=>migEditors;
+
+// Legacy member syncs again (still with legacy token, no re-invite) and seamlessly lands on the new sheet!
+const memSync2=ctx.handle({schema:4,action:'list',token:'tok-member-legacy',supportsTransfer:true});
+assert.ok(memSync2.ok);
+assert.equal(memSync2.group,migGid);
+assert.equal(memSync2.id,migRoll.sheetId);
+assert.equal(memSync2.records.length,1);
+assert.equal(memSync2.records[0].amount,'150.00');
+assert.equal(JSON.stringify(memSync2.categories),JSON.stringify(['อาหาร','ค่าบ้าน']));
+assert.equal(memSync2.archives.length,1);
+console.log('Legacy-to-Hub zero-downtime migration and post-migration rollover passed');
+
+
 
