@@ -509,6 +509,38 @@ public class Main extends Activity {
         .show();
   }
 
+  void renameGroupDialog() {
+    LinearLayout l = col();
+    muted(
+        l,
+        t(
+            "ชื่อกลุ่มใหม่จะซิงก์ไปแสดงบนเครื่องสมาชิกทุกคนในกลุ่มอัตโนมัติ",
+            "The new group name will sync to all group members automatically."),
+        13);
+    String curName = Groups.active(this).name;
+    EditText nameField = field(l, t("ชื่อกลุ่มใหม่", "New group name"), curName);
+    CheckBox renameFile = new CheckBox(this);
+    renameFile.setText(t("เปลี่ยนชื่อไฟล์ Google Sheets ตามด้วย", "Also rename Google Sheets file"));
+    renameFile.setChecked(true);
+    l.addView(renameFile);
+    new AlertDialog.Builder(this)
+        .setTitle(t("เปลี่ยนชื่อกลุ่ม", "Rename group"))
+        .setView(l)
+        .setPositiveButton(
+            t("บันทึก", "Save"),
+            (d, w) -> {
+              String nn = str(nameField);
+              if (nn.isEmpty()) {
+                toast(t("กรุณากรอกชื่อกลุ่ม", "Please enter a group name"));
+                return;
+              }
+              boolean alsoSheet = renameFile.isChecked();
+              task(() -> Sync.renameGroup(this, p, nn, alsoSheet));
+            })
+        .setNegativeButton(t("ยกเลิก", "Cancel"), null)
+        .show();
+  }
+
   void localNames() {
     LinearLayout l = col();
     String[] original = names();
@@ -2821,7 +2853,10 @@ public class Main extends Activity {
               12.5f);
           if (p.getBoolean("owner", false)) {
             if (!p.getString("hubGroup", "").isEmpty()) {
-              subtleButton(hubCard, t("ขึ้นชีตใหม่", "New sheet"), this::rolloverDialog);
+              LinearLayout grpActions = row();
+              subtleButton(grpActions, t("เปลี่ยนชื่อกลุ่ม", "Rename group"), this::renameGroupDialog);
+              subtleButton(grpActions, t("ขึ้นชีตใหม่", "New sheet"), this::rolloverDialog);
+              hubCard.addView(grpActions, -1, -2);
             } else {
               tonalButton(
                   hubCard,

@@ -398,6 +398,21 @@ function migrateLegacyToHubImpl(p,q){
 function migrateLegacyToHub(){
  return locked(()=>migrateLegacyToHubImpl(props(),{}));
 }
+function renameGroup(p,g,q){
+ const gName=String(q.groupName||'').trim();
+ check(gName&&gName.length<=60&&!/[\x00-\x1f]/.test(gName),'กรอกชื่อกลุ่มไม่เกิน 60 ตัว');
+ const gs=hubGroups();
+ const target=gs.find(x=>x.id===g.id);
+ check(target,'ไม่พบกลุ่ม');
+ target.name=gName;
+ saveHubGroups(gs);
+ const renamedSheet=q.renameSheet===true;
+ if(renamedSheet){
+  const ss=sheetById(target.sheetId).getParent();
+  ss.rename(gName);
+ }
+ return {ok:true,groupName:gName,renamedSheet}
+}
 function handle(q){
  check(q.schema===4,'อัปเดตแอป');
  const p=props();
@@ -440,6 +455,10 @@ function handle(q){
  if(q.action==='migrateLegacy')return migrateLegacyToHubImpl(p,q);
  if(q.action==='invite')return invite(ss,list,q,groupObj);
  if(q.action==='rename')return rename(t,list,q,groupObj);
+ if(q.action==='renameGroup'){
+  check(groupObj,'ใช้ได้เฉพาะกลุ่ม Personal Hub');
+  return renameGroup(p,groupObj,q);
+ }
  if(q.action==='rollover'){
   check(groupObj,'ใช้ได้เฉพาะกลุ่ม Personal Hub');
   return rolloverGroup(p,groupObj,q);

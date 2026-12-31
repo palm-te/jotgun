@@ -353,6 +353,41 @@ class Sync {
     return I18n.t("ย้ายเข้า Personal Hub แล้ว ✨ • ", "Moved to Personal Hub ✨ • ") + run(p);
   }
 
+  static String renameGroup(
+      Context c, SharedPreferences p, String newName, boolean renameSheet) throws Exception {
+    String clean = newName == null ? "" : newName.trim();
+    if (clean.isEmpty() || clean.length() > 60)
+      return I18n.t("กรอกชื่อกลุ่มไม่เกิน 60 ตัวอักษร", "Enter a group name up to 60 characters");
+    String url = p.getString("url", ""), token = secret(p.getString("key", ""), false);
+    JSONObject res =
+        call(
+            url,
+            token,
+            "",
+            withGroup(
+                p,
+                new JSONObject()
+                    .put("action", "renameGroup")
+                    .put("id", p.getString("sheet", ""))
+                    .put("groupName", clean)
+                    .put("renameSheet", renameSheet)));
+    if (!res.optBoolean("ok"))
+      return I18n.t(
+          "เปลี่ยนชื่อกลุ่มไม่สำเร็จ • โปรดอัปเดตและ Deploy ไฟล์ Code.gs รุ่นล่าสุดก่อน",
+          "Rename failed • Please update and deploy the latest Code.gs first");
+    String finalName = res.optString("groupName", clean);
+    p.edit().putString("groupName", finalName).commit();
+    Groups.updateName(c, Groups.activeId(c), finalName);
+    return I18n.t(
+            "เปลี่ยนชื่อกลุ่มแล้ว"
+                + (res.optBoolean("renamedSheet") ? " (เปลี่ยนชื่อชีตด้วย)" : "")
+                + " • ",
+            "Group renamed"
+                + (res.optBoolean("renamedSheet") ? " (sheet renamed too)" : "")
+                + " • ")
+        + run(p);
+  }
+
   static void receiveCategories(SharedPreferences p, JSONObject response) throws Exception {
     if (response.optJSONArray("categories") != null)
       cacheCategories(p, response.getJSONArray("categories"));
