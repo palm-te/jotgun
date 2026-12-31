@@ -1,5 +1,7 @@
 package th.co.harngun;
 
+import th.co.harngun.Rules.Statements;
+
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import android.content.Context;
@@ -109,7 +111,7 @@ class Gemini {
     Exception lastErr = null;
     for (String model : MODELS) {
       try {
-        return callModel(model, key, body, categories);
+        return sanitize(callRawJson(model, key, body, 25000), categories);
       } catch (Exception e) {
         lastErr = e;
         String msg = e.getMessage() == null ? "" : e.getMessage();
@@ -120,12 +122,147 @@ class Gemini {
     throw lastErr != null ? lastErr : new IOException("API failed");
   }
 
-  private static JSONObject callModel(
-      String model, String key, JSONObject body, List<String> categories) throws Exception {
+  static final class StatementResult {
+    final String issuer;
+    final List<Statements.Item> items;
+
+    StatementResult(String issuer, List<Statements.Item> items) {
+      this.issuer = issuer;
+      this.items = items;
+    }
+  }
+
+  static StatementResult parseStatement(
+      Context c, byte[] decryptedPdf, String extractedText, String fileName, List<String> categories)
+      throws Exception {
+    String key = loadKey(c);
+    if (key.isEmpty()) throw new IOException("No API key");
+    String catList = categories == null || categories.isEmpty() ? "" : String.join(", ", categories);
+    String prompt =
+        "Extract ALL transaction rows from this Thai credit card e-Statement (KBank, KTC, ttb, Krungsri, etc.) and return ONLY a JSON object with keys:\n"
+            + "- issuer: string (\"KBank\", \"KTC\", \"ttb\", \"Krungsri\", or bank name)\n"
+            + "- items: array of objects, each with:\n"
+            + "  - date: Transaction Date (NOT posting date) in Gregorian YYYY-MM-DD (convert Buddhist Era years by subtracting 543)\n"
+            + "  - description: clean merchant name or transaction description\n"
+            + "  - amount: positive decimal string with 2 decimals like \"165.00\"\n"
+            + "  - is_credit: boolean (true for refunds, cashback, reversal, conversion credit, or CR/negative amounts)\n"
+            + "  - is_payment: boolean (true for credit card bill payment received / direct debit / auto pay)\n"
+            + "  - installment_current: integer (e.g. 1 for 01/10, 0 if not an installment)\n"
+            + "  - installment_total: integer (e.g. 10 for 01/10, 0 if not an installment)\n"
+            + "  - category: pick best match from ["
+            + catList
+            + "] or \"\"\n"
+            + "Rules: Include every transaction row (including negative/CR conversions and installment rows). "
+            + "Exclude previous balance, total balance, minimum payment, credit limit, reward points, and headers.";
+
+    JSONArray parts = new JSONArray().put(new JSONObject().put("text", prompt));
+    if (decryptedPdf != null && decryptedPdf.length > 0) {
+      parts.put(
+          new JSONObject()
+              .put(
+                  "inlineData",
+                  new JSONObject()
+                      .put("mimeType", "application/pdf")
+                      .put("data", Base64.encodeToString(decryptedPdf, Base64.NO_WRAP))));
+    } else if (extractedText != null && !extractedText.trim().isEmpty()) {
+      String trimmed =
+          extractedText.length() > 35000 ? extractedText.substring(0, 35000) : extractedText;
+      parts.put(new JSONObject().put("text", "Statement text:\n" + trimmed));
+    } else {
+      throw new IOException("Empty PDF content");
+    }
+
+    JSONObject body =
+        new JSONObject()
+            .put("contents", new JSONArray().put(new JSONObject().put("parts", parts)))
+            .put(
+                "generationConfig",
+                new JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("temperature", 0));
+
+    Exception lastErr = null;
+    for (String model : MODELS) {
+      try {
+        JSONObject raw = callRawJson(model, key, body, 60000);
+        return sanitizeStatement(raw, extractedText, fileName, categories);
+      } catch (Exception e) {
+        lastErr = e;
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        if (msg.startsWith("HTTP 401") || msg.startsWith("HTTP 403")) throw e;
+      }
+    }
+    throw lastErr != null ? lastErr : new IOException("API failed");
+  }
+
+  private static StatementResult sanitizeStatement(
+      JSONObject raw, String extractedText, String fileName, List<String> categories) {
+    String issuer = raw.optString("issuer", "").trim();
+    if (issuer.isEmpty()) issuer = Statements.detectCardIssuer(extractedText, fileName);
+    String bank = Statements.issuerToBank(issuer);
+    List<Statements.Item> items = new ArrayList<>();
+    JSONArray arr = raw.optJSONArray("items");
+    if (arr != null) {
+      for (int i = 0; i < arr.length(); i++) {
+        JSONObject o = arr.optJSONObject(i);
+        if (o == null) continue;
+        String rawAmt = o.optString("amount", "").replaceAll("[^0-9.,-]", "").trim();
+        boolean neg = rawAmt.startsWith("-");
+        rawAmt = rawAmt.replace("-", "");
+        long cents = 0;
+        if (!rawAmt.isEmpty()) {
+          try {
+            cents = Rules.cents(rawAmt);
+          } catch (Exception ignored) {
+          }
+        }
+        if (cents <= 0) continue;
+        String date = "";
+        String rawDate = o.optString("date", "").trim();
+        if (!rawDate.isEmpty()) {
+          try {
+            LocalDate d = LocalDate.parse(rawDate);
+            if (d.getYear() >= 2000 && d.getYear() <= 2100) date = d.toString();
+          } catch (Exception ignored) {
+            date = Rules.date(rawDate);
+          }
+        }
+        if (date.isEmpty()) date = LocalDate.now().toString();
+        String desc = o.optString("description", "").trim();
+        if (desc.isEmpty()) continue;
+        if (desc.length() > 160) desc = desc.substring(0, 160).trim();
+        String cat = "";
+        String rawCat = o.optString("category", "").trim();
+        if (categories != null && !rawCat.isEmpty()) {
+          for (String cName : categories) {
+            if (cName.equalsIgnoreCase(rawCat)) {
+              cat = cName;
+              break;
+            }
+          }
+        }
+        boolean isCredit = o.optBoolean("is_credit", false) || neg;
+        boolean isPayment = o.optBoolean("is_payment", false) || Statements.isPaymentLine(desc);
+        int instCur = o.optInt("installment_current", 0);
+        int instTotal = o.optInt("installment_total", 0);
+        if (instCur < 0 || instTotal < 2 || instCur > instTotal || instTotal > 60) {
+          instCur = 0;
+          instTotal = 0;
+        }
+        items.add(
+            new Statements.Item(
+                date, desc, cents, bank, issuer, cat, isCredit, isPayment, instCur, instTotal));
+      }
+    }
+    return new StatementResult(issuer, items);
+  }
+
+  private static JSONObject callRawJson(
+      String model, String key, JSONObject body, int readTimeoutMs) throws Exception {
     HttpURLConnection conn =
         (HttpURLConnection) new URL(BASE + model + ":generateContent").openConnection();
     conn.setConnectTimeout(15000);
-    conn.setReadTimeout(25000);
+    conn.setReadTimeout(readTimeoutMs);
     conn.setRequestMethod("POST");
     conn.setDoOutput(true);
     conn.setRequestProperty("Content-Type", "application/json");
@@ -172,7 +309,7 @@ class Gemini {
       }
       int start = text.indexOf('{'), end = text.lastIndexOf('}');
       if (start >= 0 && end > start) text = text.substring(start, end + 1);
-      return sanitize(new JSONObject(text), categories);
+      return new JSONObject(text);
     } finally {
       conn.disconnect();
     }

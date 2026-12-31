@@ -900,16 +900,35 @@ public class Main extends Activity {
     setContentView(root);
     if (Intent.ACTION_VIEW.equals(getIntent().getAction())) {
       Uri uri = getIntent().getData();
+      String mime = getIntent().getType();
       getIntent().setData(null);
-      accept(uri);
+      if (uri != null && "content".equals(uri.getScheme()) && isPdfUri(uri, mime)) {
+        tab = 1;
+        importPdf(uri);
+      } else {
+        accept(uri);
+      }
     }
     if (Intent.ACTION_SEND.equals(getIntent().getAction())) {
       Uri u = getIntent().getParcelableExtra(Intent.EXTRA_STREAM);
+      String mime = getIntent().getType();
       if (u != null && "content".equals(u.getScheme())) {
         tab = 1;
-        scan(u);
+        if (isPdfUri(u, mime)) importPdf(u);
+        else scan(u);
       }
     }
+  }
+
+  boolean isPdfUri(Uri u, String explicitMime) {
+    if (u == null) return false;
+    if ("application/pdf".equalsIgnoreCase(explicitMime)) return true;
+    try {
+      String resolved = getContentResolver().getType(u);
+      if ("application/pdf".equalsIgnoreCase(resolved)) return true;
+    } catch (Exception ignored) {
+    }
+    return PdfVault.fileName(this, u).toLowerCase(Locale.ROOT).endsWith(".pdf");
   }
 
   public void onResume() {
@@ -1008,6 +1027,7 @@ public class Main extends Activity {
     super.onActivityResult(r, code, i);
     if (code != RESULT_OK || i == null || i.getData() == null) return;
     if (r == 1) scan(i.getData());
+    else if (r == 3) importPdf(i.getData());
   }
 
   String baht(long n) {
@@ -1273,6 +1293,17 @@ public class Main extends Activity {
                         .setType("image/*")
                         .addCategory(Intent.CATEGORY_OPENABLE),
                     1));
+        chipButton(
+            actions,
+            t("📄 นำเข้า PDF บัตร", "📄 Import Card PDF"),
+            0xffefe8fb,
+            0xff6246b0,
+            () ->
+                startActivityForResult(
+                    new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .setType("application/pdf")
+                        .addCategory(Intent.CATEGORY_OPENABLE),
+                    3));
         chipButton(
             actions,
             t("ตรวจอัตโนมัติ / สิทธิ์", "Auto-scan / Access"),
@@ -1643,6 +1674,65 @@ public class Main extends Activity {
                 : t("ตั้งค่า Gemini API Key", "Set Gemini API Key"),
             this::configureGemini);
         aiCard.addView(aiBtns, -1, -2);
+
+        LinearLayout pdfCard = card();
+        LinearLayout pdfHead = row();
+        TextView pdfTitle = new TextView(this);
+        pdfTitle.setText(t("รหัสผ่าน PDF บัตรเครดิต", "Credit card PDF passwords"));
+        pdfTitle.setTextSize(15);
+        pdfTitle.setTextColor(0xff141d1a);
+        pdfTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        pdfHead.addView(pdfTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        List<PdfVault.SavedPassword> savedPwds = PdfVault.listPasswords(this);
+        badge(
+            pdfHead,
+            savedPwds.size() + t(" รหัสที่จำไว้", " saved"),
+            savedPwds.isEmpty() ? 0xffe8f1ed : 0xffefe8fb,
+            savedPwds.isEmpty() ? 0xff46534e : 0xff6246b0);
+        pdfCard.addView(pdfHead, -1, -2);
+        muted(
+            pdfCard,
+            t(
+                "จำรหัสเปิดใบแจ้งยอด KBank, KTC, ttb, Krungsri แบบเข้ารหัสในเครื่อง (Android KeyStore)",
+                "Remembers KBank, KTC, ttb, Krungsri PDF passwords encrypted on-device (Android KeyStore)"),
+            12);
+        for (PdfVault.SavedPassword sp : savedPwds) {
+          LinearLayout pRow = row();
+          pRow.setPadding(dp(10), dp(7), dp(10), dp(7));
+          style(pRow, 0xfff4f8f6, 14, 0);
+          TextView pLbl = new TextView(this);
+          pLbl.setText(
+              sp.bank
+                  + (sp.label.equals(sp.bank) ? "" : " • " + sp.label)
+                  + "  ••••••••");
+          pLbl.setTextSize(13);
+          pLbl.setTextColor(0xff141d1a);
+          pRow.addView(pLbl, new LinearLayout.LayoutParams(0, -2, 1));
+          TextView del = new TextView(this);
+          del.setText(t("ลบ", "Remove"));
+          del.setTextSize(12);
+          del.setTextColor(0xffba1a1a);
+          del.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          del.setOnClickListener(
+              v -> {
+                PdfVault.deletePassword(this, sp.id);
+                render();
+              });
+          pRow.addView(del, -2, -2);
+          LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(-1, -2);
+          pLp.setMargins(0, dp(4), 0, dp(2));
+          pdfCard.addView(pRow, pLp);
+        }
+        LinearLayout pdfBtns = row();
+        tonalButton(pdfBtns, t("＋ เพิ่มรหัสผ่าน", "＋ Add password"), this::addPdfPasswordDialog);
+        Map<String, String> skippedPlans = PdfVault.skippedPlanLabels(this);
+        if (!skippedPlans.isEmpty()) {
+          subtleButton(
+              pdfBtns,
+              t("แผนผ่อนที่ข้าม (" + skippedPlans.size() + ")", "Skipped plans (" + skippedPlans.size() + ")"),
+              this::manageSkippedPlansDialog);
+        }
+        pdfCard.addView(pdfBtns, -1, -2);
 
         LinearLayout catCard = card();
         LinearLayout catHead = row();
@@ -2461,8 +2551,15 @@ public class Main extends Activity {
     typeLbl.setTextColor(0xff46534e);
     typeLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
 
+    boolean billPayHint =
+        slip
+            && !existing
+            && r.optString("type").isEmpty()
+            && Rules.isCreditCardBillPayment(initialDest, defaultDesc);
     int[] typeIdx = {
-      r.optString("type").equals("transfer") ? 2 : r.optString("type").equals("settlement") ? 1 : 0
+      (r.optString("type").equals("transfer") || billPayHint)
+          ? 2
+          : r.optString("type").equals("settlement") ? 1 : 0
     };
     LinearLayout segWrap = row();
     segWrap.setPadding(dp(4), dp(4), dp(4), dp(4));
@@ -2682,9 +2779,13 @@ public class Main extends Activity {
                 });
           }
           selfBanner.setText(
-              t(
-                  "ย้ายเงินระหว่างบัญชีของ " + selectedPayer[0] + " • ไม่นับรวมในรายจ่ายและยอดค้าง",
-                  "Own-account transfer for " + selectedPayer[0] + " • Excluded from expenses and balances"));
+              billPayHint
+                  ? t(
+                      "ตรวจพบสลิปจ่ายบิลบัตรเครดิต • แนะนำตั้งเป็นโอนเองเพื่อไม่ให้นับซ้ำกับรายการรูดบัตร",
+                      "Credit card bill payment detected • Suggested as Transfer to avoid double-counting card charges")
+                  : t(
+                      "ย้ายเงินระหว่างบัญชีของ " + selectedPayer[0] + " • ไม่นับรวมในรายจ่ายและยอดค้าง",
+                      "Own-account transfer for " + selectedPayer[0] + " • Excluded from expenses and balances"));
           sharesSec.setVisibility(typeIdx[0] == 0 ? View.VISIBLE : View.GONE);
           recvSec.setVisibility(typeIdx[0] == 1 ? View.VISIBLE : View.GONE);
           selfBanner.setVisibility(typeIdx[0] == 2 ? View.VISIBLE : View.GONE);
@@ -2927,5 +3028,1034 @@ public class Main extends Activity {
                     "Please check title, amount, and date"));
           }
         });
+  }
+
+  // ==================== Credit Card PDF e-Statement Import ====================
+
+  void addPdfPasswordDialog() {
+    LinearLayout l = col();
+    l.setPadding(dp(18), dp(14), dp(18), dp(8));
+    muted(
+        l,
+        t(
+            "รหัสผ่านจะถูกเข้ารหัสด้วย Android KeyStore เก็บไว้ในเครื่องเท่านั้น",
+            "Passwords are encrypted with Android KeyStore and stored on-device only."),
+        12.5f);
+    TextView bLbl = line(l, t("ธนาคาร / บัตร", "Bank / Card"), 12.5f);
+    bLbl.setTextColor(0xff46534e);
+    bLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    String[] chosenBank = {PdfVault.CARD_ISSUERS[0]};
+    FlowLayout bChips = new FlowLayout(this);
+    l.addView(bChips, -1, -2);
+    Runnable[] drawBanks = {null};
+    drawBanks[0] =
+        () -> {
+          bChips.removeAllViews();
+          for (String b : PdfVault.CARD_ISSUERS) {
+            m3Chip(
+                bChips,
+                b,
+                b.equals(chosenBank[0]),
+                () -> {
+                  chosenBank[0] = b;
+                  drawBanks[0].run();
+                });
+          }
+        };
+    drawBanks[0].run();
+
+    EditText labelInput = field(l, t("ป้ายกำกับ (ไม่บังคับ)", "Label (optional)"), "");
+    labelInput.setHint(t("เช่น บัตรหลัก, วันเกิด", "e.g. Main card, DOB"));
+    EditText pwdInput = field(l, t("รหัสผ่านเปิดไฟล์ PDF", "PDF password"), "");
+    pwdInput.setInputType(
+        android.text.InputType.TYPE_CLASS_TEXT
+            | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    CheckBox showPwd = new CheckBox(this);
+    showPwd.setText(t("แสดงรหัสผ่าน", "Show password"));
+    showPwd.setOnCheckedChangeListener(
+        (btn, checked) -> {
+          pwdInput.setInputType(
+              checked
+                  ? (android.text.InputType.TYPE_CLASS_TEXT
+                      | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+                  : (android.text.InputType.TYPE_CLASS_TEXT
+                      | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
+          pwdInput.setSelection(pwdInput.getText().length());
+        });
+    l.addView(showPwd);
+
+    new AlertDialog.Builder(this)
+        .setTitle(t("เพิ่มรหัสผ่าน PDF", "Add PDF password"))
+        .setView(l)
+        .setPositiveButton(
+            t("บันทึก", "Save"),
+            (d, w) -> {
+              String raw = str(pwdInput);
+              if (raw.isEmpty()) {
+                toast(t("กรุณากรอกรหัสผ่าน", "Please enter a password"));
+                return;
+              }
+              try {
+                PdfVault.savePassword(this, chosenBank[0], str(labelInput), raw);
+                toast(t("บันทึกรหัสผ่านแล้ว", "Password saved"));
+                render();
+              } catch (Exception ex) {
+                toast(t("บันทึกรหัสผ่านไม่สำเร็จ", "Could not save password"));
+              }
+            })
+        .setNegativeButton(t("ยกเลิก", "Cancel"), null)
+        .show();
+  }
+
+  void manageSkippedPlansDialog() {
+    Map<String, String> plans = PdfVault.skippedPlanLabels(this);
+    if (plans.isEmpty()) {
+      toast(t("ไม่มีแผนผ่อนที่ข้ามไว้", "No skipped installment plans"));
+      return;
+    }
+    LinearLayout l = col();
+    l.setPadding(dp(18), dp(12), dp(18), dp(8));
+    muted(
+        l,
+        t(
+            "รายการผ่อนเหล่านี้จะถูกติ๊กออกอัตโนมัติในรอบบิลถัดไป เพราะนับยอดเต็มไปแล้ว แตะลบหากต้องการนำเข้าใหม่",
+            "These installment plans auto-skip in future PDFs because the full amount was already recorded. Tap remove to re-enable."),
+        12.5f);
+    Dialog[] holder = {null};
+    for (Map.Entry<String, String> en : plans.entrySet()) {
+      LinearLayout r = row();
+      r.setPadding(dp(10), dp(8), dp(10), dp(8));
+      style(r, 0xfff4f8f6, 14, 0);
+      TextView tv = new TextView(this);
+      tv.setText(en.getValue());
+      tv.setTextSize(13);
+      tv.setTextColor(0xff141d1a);
+      r.addView(tv, new LinearLayout.LayoutParams(0, -2, 1));
+      TextView del = new TextView(this);
+      del.setText(t("ลบ", "Remove"));
+      del.setTextSize(12);
+      del.setTextColor(0xffba1a1a);
+      del.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+      del.setOnClickListener(
+          v -> {
+            PdfVault.removeSkippedFullPlan(this, en.getKey());
+            if (holder[0] != null) holder[0].dismiss();
+            render();
+            if (!PdfVault.skippedPlanLabels(this).isEmpty()) manageSkippedPlansDialog();
+          });
+      r.addView(del, -2, -2);
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+      lp.setMargins(0, dp(4), 0, dp(4));
+      l.addView(r, lp);
+    }
+    ScrollView sv = new ScrollView(this);
+    sv.addView(l);
+    holder[0] =
+        new AlertDialog.Builder(this)
+            .setTitle(t("แผนผ่อนที่นับยอดเต็มไปแล้ว", "Skipped installment plans"))
+            .setView(sv)
+            .setPositiveButton(t("ปิด", "Close"), null)
+            .show();
+  }
+
+  void importPdf(Uri uri) {
+    if (uri == null) return;
+    String name = PdfVault.fileName(this, uri);
+    AlertDialog loading =
+        new AlertDialog.Builder(this)
+            .setTitle(t("กำลังเปิดไฟล์ PDF", "Opening PDF"))
+            .setMessage(name + "\n" + t("กำลังลองปลดล็อกด้วยรหัสที่จำไว้…", "Trying saved passwords…"))
+            .setCancelable(false)
+            .show();
+    photos.execute(
+        () -> {
+          try {
+            byte[] bytes = PdfVault.readUriBytes(getApplicationContext(), uri);
+            PdfVault.UnlockResult res =
+                PdfVault.unlock(getApplicationContext(), bytes, name, null);
+            runOnUiThread(
+                () -> {
+                  if (loading.isShowing()) loading.dismiss();
+                  if (isFinishing() || isDestroyed()) return;
+                  if (res.unlocked) {
+                    parseAndReviewPdf(bytes, name, res);
+                  } else if (res.needsPassword) {
+                    promptPdfPassword(bytes, name, res.matchedBank, false);
+                  } else {
+                    toast(t("เปิดไฟล์ PDF ไม่ได้", "Could not open PDF file"));
+                  }
+                });
+          } catch (Throwable ex) {
+            runOnUiThread(
+                () -> {
+                  if (loading.isShowing()) loading.dismiss();
+                  toast(
+                      t("อ่านไฟล์ PDF ไม่สำเร็จ", "Failed to read PDF")
+                          + (ex.getMessage() == null ? "" : " (" + ex.getMessage() + ")"));
+                });
+          }
+        });
+  }
+
+  void promptPdfPassword(
+      byte[] pdfBytes, String fileName, String hintedIssuer, boolean wrongAttempt) {
+    LinearLayout l = col();
+    l.setPadding(dp(18), dp(12), dp(18), dp(8));
+    muted(l, fileName, 12.5f);
+    if (wrongAttempt) {
+      TextView err = line(l, t("รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่", "Wrong password, please try again"), 13);
+      err.setTextColor(0xffba1a1a);
+      err.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    }
+    EditText pwdInput = field(l, t("รหัสผ่านเปิดไฟล์ PDF", "PDF password"), "");
+    pwdInput.setHint(t("เช่น วันเกิด DDMMYYYY หรือเลขบัตร", "e.g. DOB DDMMYYYY"));
+    pwdInput.setInputType(
+        android.text.InputType.TYPE_CLASS_TEXT
+            | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    CheckBox showPwd = new CheckBox(this);
+    showPwd.setText(t("แสดงรหัสผ่าน", "Show password"));
+    showPwd.setOnCheckedChangeListener(
+        (btn, checked) -> {
+          pwdInput.setInputType(
+              checked
+                  ? (android.text.InputType.TYPE_CLASS_TEXT
+                      | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+                  : (android.text.InputType.TYPE_CLASS_TEXT
+                      | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
+          pwdInput.setSelection(pwdInput.getText().length());
+        });
+    l.addView(showPwd);
+
+    TextView bLbl = line(l, t("ธนาคารของบัตร", "Card bank"), 12.5f);
+    bLbl.setTextColor(0xff46534e);
+    bLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    String initialBank = PdfVault.CARD_ISSUERS[0];
+    if (hintedIssuer != null && !hintedIssuer.isEmpty()) {
+      for (String b : PdfVault.CARD_ISSUERS) {
+        if (b.equalsIgnoreCase(hintedIssuer)) {
+          initialBank = b;
+          break;
+        }
+      }
+    }
+    String[] chosenBank = {initialBank};
+    FlowLayout bChips = new FlowLayout(this);
+    l.addView(bChips, -1, -2);
+    Runnable[] drawBanks = {null};
+    drawBanks[0] =
+        () -> {
+          bChips.removeAllViews();
+          for (String b : PdfVault.CARD_ISSUERS) {
+            m3Chip(
+                bChips,
+                b,
+                b.equals(chosenBank[0]),
+                () -> {
+                  chosenBank[0] = b;
+                  drawBanks[0].run();
+                });
+          }
+        };
+    drawBanks[0].run();
+
+    CheckBox remember = new CheckBox(this);
+    remember.setText(t("จำรหัสผ่านนี้ไว้ (เข้ารหัสในเครื่อง)", "Remember password (encrypted on-device)"));
+    remember.setChecked(true);
+    l.addView(remember);
+
+    new AlertDialog.Builder(this)
+        .setTitle(t("ปลดล็อกใบแจ้งยอด PDF", "Unlock PDF statement"))
+        .setView(l)
+        .setPositiveButton(
+            t("ปลดล็อก", "Unlock"),
+            (d, w) -> {
+              String entered = str(pwdInput);
+              if (entered.isEmpty()) {
+                promptPdfPassword(pdfBytes, fileName, chosenBank[0], true);
+                return;
+              }
+              AlertDialog trying =
+                  new AlertDialog.Builder(this)
+                      .setMessage(t("กำลังปลดล็อก PDF…", "Unlocking PDF…"))
+                      .setCancelable(false)
+                      .show();
+              photos.execute(
+                  () -> {
+                    try {
+                      PdfVault.UnlockResult res =
+                          PdfVault.unlock(getApplicationContext(), pdfBytes, fileName, entered);
+                      if (res.unlocked && remember.isChecked()) {
+                        try {
+                          String detected =
+                              Statements.detectCardIssuer(res.extractedText, fileName);
+                          String saveBank = !detected.isEmpty() ? detected : chosenBank[0];
+                          PdfVault.savePassword(
+                              getApplicationContext(), saveBank, saveBank, entered);
+                        } catch (Exception ignored) {
+                        }
+                      }
+                      runOnUiThread(
+                          () -> {
+                            if (trying.isShowing()) trying.dismiss();
+                            if (isFinishing() || isDestroyed()) return;
+                            if (res.unlocked) {
+                              parseAndReviewPdf(pdfBytes, fileName, res);
+                            } else {
+                              promptPdfPassword(pdfBytes, fileName, chosenBank[0], true);
+                            }
+                          });
+                    } catch (Throwable ex) {
+                      runOnUiThread(
+                          () -> {
+                            if (trying.isShowing()) trying.dismiss();
+                            toast(t("ปลดล็อก PDF ไม่สำเร็จ", "Failed to unlock PDF"));
+                          });
+                    }
+                  });
+            })
+        .setNegativeButton(t("ยกเลิก", "Cancel"), null)
+        .show();
+  }
+
+  List<Statements.ExistingEntry> collectAllExistingEntries() {
+    List<Statements.ExistingEntry> list = new ArrayList<>();
+    for (Groups.Entry ge : Groups.list(this)) {
+      SharedPreferences gp = Groups.prefs(this, ge.id);
+      Map<String, JSONObject> merged = new LinkedHashMap<>();
+      try {
+        JSONArray cache = new JSONArray(gp.getString("cache", "[]"));
+        for (int i = 0; i < cache.length(); i++) {
+          JSONObject r = cache.getJSONObject(i);
+          merged.put(r.optString("id"), r);
+        }
+      } catch (Exception ignored) {
+      }
+      for (String k : gp.getAll().keySet()) {
+        if (!k.startsWith("out-")) continue;
+        try {
+          JSONObject r = new JSONObject(gp.getString(k, ""));
+          merged.put(r.optString("id"), r);
+        } catch (Exception ignored) {
+        }
+      }
+      for (JSONObject r : merged.values()) {
+        if ("void".equals(r.optString("status"))) continue;
+        if (!"expense".equals(r.optString("type", "expense"))) continue;
+        long cVal = 0;
+        try {
+          cVal = cents(r.optString("amount"));
+        } catch (Exception ignored) {
+        }
+        if (cVal <= 0) continue;
+        String desc = r.optString("description");
+        String dest = gp.getString("dest:" + r.optString("id"), "");
+        if (!dest.isEmpty() && !desc.toLowerCase(Locale.ROOT).contains(dest.toLowerCase(Locale.ROOT)))
+          desc = desc + " " + dest;
+        list.add(
+            new Statements.ExistingEntry(
+                r.optString("id"),
+                ge.id,
+                ge.name,
+                r.optString("date"),
+                cVal,
+                desc,
+                r.optString("bank"),
+                r.optString("payment_method"),
+                r.optString("note")));
+      }
+    }
+    // Also include pending unconfirmed slips in shared inbox.
+    for (String k : slips.getAll().keySet()) {
+      if (!k.startsWith("photo-")) continue;
+      String raw = slips.getString(k, "");
+      if (raw.isEmpty()) continue;
+      try {
+        JSONObject r = new JSONObject(raw);
+        long cVal = 0;
+        try {
+          cVal = cents(r.optString("amount"));
+        } catch (Exception ignored) {
+        }
+        if (cVal <= 0) continue;
+        String desc = r.optString("description", r.optString("destination", ""));
+        list.add(
+            new Statements.ExistingEntry(
+                k,
+                "__slip__",
+                t("คิวสลิป", "Slip queue"),
+                r.optString("date"),
+                cVal,
+                desc,
+                r.optString("bank"),
+                r.optString("payment_method"),
+                ""));
+      } catch (Exception ignored) {
+      }
+    }
+    return list;
+  }
+
+  void parseAndReviewPdf(byte[] pdfBytes, String fileName, PdfVault.UnlockResult unlocked) {
+    boolean aiReady = Gemini.isEnabled(this);
+    AlertDialog loading =
+        new AlertDialog.Builder(this)
+            .setTitle(t("กำลังอ่านใบแจ้งยอด", "Parsing statement"))
+            .setMessage(
+                aiReady
+                    ? t(
+                        "✨ กำลังใช้ Gemini AI อ่านรายการทั้งหมด (" + unlocked.pageCount + " หน้า)…",
+                        "✨ Reading all transactions with Gemini AI (" + unlocked.pageCount + " pages)…")
+                    : t(
+                        "กำลังดึงรายการจากไฟล์ PDF แบบออฟไลน์…",
+                        "Extracting transactions offline from PDF…"))
+            .setCancelable(false)
+            .show();
+
+    List<Statements.ExistingEntry> existingSnapshot = collectAllExistingEntries();
+    String detectedIssuerHint =
+        !Statements.detectCardIssuer(unlocked.extractedText, fileName).isEmpty()
+            ? Statements.detectCardIssuer(unlocked.extractedText, fileName)
+            : unlocked.matchedBank;
+    String prefGroupId = PdfVault.lastGroupForIssuer(this, detectedIssuerHint);
+    if (prefGroupId.isEmpty() || !Groups.find(this, prefGroupId).id.equals(prefGroupId))
+      prefGroupId = Groups.activeId(this);
+    String initialGroupId = prefGroupId;
+    List<String> catsSnapshot = categories(Groups.prefs(this, initialGroupId));
+
+    network.execute(
+        () -> {
+          String issuer = detectedIssuerHint;
+          List<Statements.Item> parsed = new ArrayList<>();
+          boolean usedAi = false;
+          String aiErr = "";
+          if (aiReady) {
+            try {
+              Gemini.StatementResult sr =
+                  Gemini.parseStatement(
+                      getApplicationContext(),
+                      unlocked.decryptedPdfBytes,
+                      unlocked.extractedText,
+                      fileName,
+                      catsSnapshot);
+              if (!sr.issuer.isEmpty()) issuer = sr.issuer;
+              parsed = sr.items;
+              usedAi = true;
+            } catch (Exception ex) {
+              aiErr = ex.getMessage() == null ? "AI error" : ex.getMessage();
+            }
+          }
+          if (parsed.isEmpty()) {
+            parsed =
+                Statements.parseOfflineText(
+                    unlocked.extractedText, fileName, LocalDate.now().getYear());
+            if (issuer.isEmpty()) issuer = Statements.detectCardIssuer(unlocked.extractedText, fileName);
+          }
+          // Auto-fill category from local destination memory when empty.
+          SharedPreferences gp = Groups.prefs(getApplicationContext(), initialGroupId);
+          for (Statements.Item it : parsed) {
+            if (it.category.isEmpty()) {
+              String dk = destinationKey(it.description);
+              String saved = dk.isEmpty() ? "" : gp.getString("defaultCat:" + dk, "");
+              if (!saved.isEmpty() && catsSnapshot.contains(saved)) it.category = saved;
+            }
+          }
+          Statements.ReconcileSummary summary =
+              Statements.reconcile(
+                  parsed,
+                  existingSnapshot,
+                  PdfVault.importedFingerprints(getApplicationContext()),
+                  PdfVault.skippedFullPlans(getApplicationContext()));
+          String finalIssuer = issuer.isEmpty() ? t("บัตรเครดิต", "Credit Card") : issuer;
+          boolean finalUsedAi = usedAi;
+          String finalAiErr = aiErr;
+          runOnUiThread(
+              () -> {
+                if (loading.isShowing()) loading.dismiss();
+                if (isFinishing() || isDestroyed()) return;
+                if (summary.results.isEmpty()) {
+                  toast(
+                      t("ไม่พบรายการในใบแจ้งยอดนี้", "No transactions found in this PDF")
+                          + (finalAiErr.isEmpty() ? "" : " (" + finalAiErr + ")"));
+                  return;
+                }
+                if (!finalUsedAi && !finalAiErr.isEmpty()) {
+                  toast(t("เรียก AI ไม่สำเร็จ สลับใช้ออฟไลน์แล้ว", "AI failed; used offline parser"));
+                }
+                reviewPdfStatement(fileName, finalIssuer, finalUsedAi, initialGroupId, summary);
+              });
+        });
+  }
+
+  void reviewPdfStatement(
+      String fileName,
+      String issuer,
+      boolean usedAi,
+      String initialGroupId,
+      Statements.ReconcileSummary summary) {
+    Dialog dlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
+    if (dlg.getWindow() != null)
+      dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
+    root.setBackgroundColor(0xfff4f8f6);
+    root.setOnApplyWindowInsetsListener(
+        (view, insets) -> {
+          view.setPadding(
+              insets.getSystemWindowInsetLeft(),
+              insets.getSystemWindowInsetTop(),
+              insets.getSystemWindowInsetRight(),
+              insets.getSystemWindowInsetBottom());
+          return insets.consumeSystemWindowInsets();
+        });
+
+    // Top Material 3 Bar
+    LinearLayout topBar = row();
+    topBar.setPadding(dp(14), dp(12), dp(14), dp(10));
+    TextView backBtn = new TextView(this);
+    backBtn.setText("←");
+    backBtn.setTextSize(18);
+    backBtn.setTextColor(0xff005144);
+    backBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    backBtn.setGravity(Gravity.CENTER);
+    style(backBtn, 0xffe6f1ec, 18, 0);
+    backBtn.setOnClickListener(v -> dlg.dismiss());
+    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+    bLp.setMargins(0, 0, dp(10), 0);
+    topBar.addView(backBtn, bLp);
+
+    LinearLayout tCol = new LinearLayout(this);
+    tCol.setOrientation(LinearLayout.VERTICAL);
+    TextView hTitle = new TextView(this);
+    hTitle.setText(t("ใบแจ้งยอด • ", "Statement • ") + issuer);
+    hTitle.setTextSize(17.5f);
+    hTitle.setTextColor(0xff141d1a);
+    hTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    tCol.addView(hTitle, -1, -2);
+    TextView hSub = new TextView(this);
+    hSub.setText(fileName);
+    hSub.setTextSize(11.5f);
+    hSub.setTextColor(0xff55635d);
+    tCol.addView(hSub, -1, -2);
+    topBar.addView(tCol, new LinearLayout.LayoutParams(0, -2, 1));
+    badge(
+        topBar,
+        usedAi ? "AI ✨" : t("ออฟไลน์", "Offline"),
+        usedAi ? 0xffefe8fb : 0xffe6f4ef,
+        usedAi ? 0xff6246b0 : 0xff006b5b);
+    root.addView(topBar, -1, -2);
+
+    ScrollView sv = new ScrollView(this);
+    LinearLayout listBody = col();
+    listBody.setPadding(dp(14), dp(4), dp(14), dp(16));
+    sv.addView(listBody);
+    root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+
+    // Sticky Bottom Bar
+    View divider = new View(this);
+    divider.setBackgroundColor(0xffdce7e2);
+    root.addView(divider, -1, Math.max(1, dp(1)));
+    LinearLayout bottomBar = row();
+    bottomBar.setBackgroundColor(0xffffffff);
+    bottomBar.setPadding(dp(14), dp(10), dp(14), dp(12));
+    Button cancelBtn = subtleButton(bottomBar, t("ยกเลิก", "Cancel"), dlg::dismiss);
+    cancelBtn.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+    ((LinearLayout.LayoutParams) cancelBtn.getLayoutParams()).setMargins(0, 0, dp(8), 0);
+    Button saveBtn = button(bottomBar, t("บันทึกรายการ", "Save"), () -> {});
+    root.addView(bottomBar, -1, -2);
+
+    // State for Target Group, Payer, Split
+    List<Groups.Entry> allGroups = Groups.list(this);
+    String[] targetGroupId = {initialGroupId};
+    SharedPreferences[] targetPrefs = {Groups.prefs(this, targetGroupId[0])};
+    List<String> ids = new ArrayList<>(Arrays.asList(names(targetPrefs[0])));
+    String[] selectedPayer = {member(targetPrefs[0])};
+    Set<String> splitSet = new LinkedHashSet<>(ids);
+    List<String> groupCats = new ArrayList<>(categories(targetPrefs[0]));
+
+    // Config Card
+    LinearLayout cfgCard = sheetCard(listBody);
+    FlowLayout groupChips = new FlowLayout(this);
+    if (allGroups.size() > 1) {
+      TextView grpLbl = line(cfgCard, t("บันทึกลง", "Save to"), 12.5f);
+      grpLbl.setTextColor(0xff46534e);
+      grpLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+      groupChips.setPadding(0, dp(2), 0, dp(8));
+      cfgCard.addView(groupChips, -1, -2);
+    }
+    TextView payLbl = line(cfgCard, t("คนจ่าย (ค่าเริ่มต้นชุดนี้)", "Default payer"), 12.5f);
+    payLbl.setTextColor(0xff46534e);
+    payLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    FlowLayout payerChips = new FlowLayout(this);
+    payerChips.setPadding(0, dp(2), 0, dp(8));
+    cfgCard.addView(payerChips, -1, -2);
+
+    TextView spLbl = line(cfgCard, t("ใครหารบ้าง (ค่าเริ่มต้นชุดนี้)", "Default split"), 12.5f);
+    spLbl.setTextColor(0xff46534e);
+    spLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    FlowLayout splitChips = new FlowLayout(this);
+    splitChips.setPadding(0, dp(2), 0, dp(6));
+    cfgCard.addView(splitChips, -1, -2);
+
+    int newCnt = 0, dupCnt = 0, reviewCnt = 0;
+    for (Statements.MatchResult mr : summary.results) {
+      if (Statements.STATUS_NEW.equals(mr.status)) newCnt++;
+      else if (Statements.STATUS_NEAR_DUPLICATE.equals(mr.status)
+          || Statements.STATUS_INST_FULL_FOUND.equals(mr.status)) reviewCnt++;
+      else dupCnt++;
+    }
+    FlowLayout statPills = new FlowLayout(this);
+    statPills.setPadding(0, dp(4), 0, dp(4));
+    badge(statPills, t("ใหม่ " + newCnt, "New " + newCnt), 0xffe6f4ef, 0xff006b5b);
+    if (reviewCnt > 0)
+      badge(statPills, t("ต้องตรวจ " + reviewCnt, "Review " + reviewCnt), 0xfffff3e0, 0xffb25000);
+    if (dupCnt > 0)
+      badge(statPills, t("ซ้ำ/คัดออก " + dupCnt, "Dup/Skip " + dupCnt), 0xffebefed, 0xff55635d);
+    cfgCard.addView(statPills, -1, -2);
+    if (summary.cancelledConvertCount > 0) {
+      muted(
+          cfgCard,
+          t(
+              "ตัดคู่หักล้างแปลงผ่อน (+/−) อัตโนมัติแล้ว " + summary.cancelledConvertCount + " คู่",
+              "Auto-cancelled " + summary.cancelledConvertCount + " installment conversion pair(s)"),
+          12);
+    }
+
+    LinearLayout itemsContainer = new LinearLayout(this);
+    itemsContainer.setOrientation(LinearLayout.VERTICAL);
+    listBody.addView(itemsContainer, -1, -2);
+
+    Runnable[] refreshAll = {null};
+    Runnable updateFooter =
+        () -> {
+          int addCount = 0, actionCount = 0;
+          long totalAdd = 0;
+          for (Statements.MatchResult mr : summary.results) {
+            if (Statements.ACTION_ADD.equals(mr.action)
+                || Statements.ACTION_VOID_FULL_AND_ADD.equals(mr.action)) {
+              addCount++;
+              actionCount++;
+              totalAdd += mr.item.cents;
+            } else if (Statements.ACTION_UPDATE_AMOUNT.equals(mr.action)
+                || Statements.ACTION_MARK_FULL_SKIP.equals(mr.action)) {
+              actionCount++;
+            }
+          }
+          if (addCount > 0) {
+            saveBtn.setText(
+                t(
+                    "บันทึก " + addCount + " รายการ • " + baht(totalAdd),
+                    "Save " + addCount + " • " + baht(totalAdd)));
+          } else if (actionCount > 0) {
+            saveBtn.setText(t("ยืนยัน " + actionCount + " รายการ", "Apply " + actionCount));
+          } else {
+            saveBtn.setText(t("ไม่มีรายการที่เลือก", "Nothing selected"));
+          }
+        };
+
+    refreshAll[0] =
+        () -> {
+          if (allGroups.size() > 1) {
+            groupChips.removeAllViews();
+            for (Groups.Entry ge : allGroups) {
+              boolean act = ge.id.equals(targetGroupId[0]);
+              m3Chip(
+                  groupChips,
+                  (ge.isLocal ? "👤 " : "👥 ") + ge.name,
+                  act,
+                  () -> {
+                    if (act) return;
+                    targetGroupId[0] = ge.id;
+                    targetPrefs[0] = Groups.prefs(this, ge.id);
+                    ids.clear();
+                    ids.addAll(Arrays.asList(names(targetPrefs[0])));
+                    selectedPayer[0] = member(targetPrefs[0]);
+                    splitSet.clear();
+                    splitSet.addAll(ids);
+                    groupCats.clear();
+                    groupCats.addAll(categories(targetPrefs[0]));
+                    refreshAll[0].run();
+                  });
+            }
+          }
+          payerChips.removeAllViews();
+          for (String mId : ids) {
+            m3Chip(
+                payerChips,
+                mId,
+                mId.equals(selectedPayer[0]),
+                () -> {
+                  selectedPayer[0] = mId;
+                  refreshAll[0].run();
+                });
+          }
+          splitChips.removeAllViews();
+          for (String mId : ids) {
+            boolean act = splitSet.contains(mId);
+            m3Chip(
+                splitChips,
+                mId,
+                act,
+                () -> {
+                  if (act && splitSet.size() > 1) splitSet.remove(mId);
+                  else splitSet.add(mId);
+                  refreshAll[0].run();
+                });
+          }
+
+          itemsContainer.removeAllViews();
+          for (Statements.MatchResult mr : summary.results) {
+            LinearLayout card = sheetCard(itemsContainer);
+            boolean activeAction = !Statements.ACTION_SKIP.equals(mr.action);
+            if (!activeAction) card.setAlpha(0.72f);
+
+            LinearLayout top = row();
+            CheckBox cb = new CheckBox(this);
+            cb.setChecked(
+                Statements.ACTION_ADD.equals(mr.action)
+                    || Statements.ACTION_VOID_FULL_AND_ADD.equals(mr.action));
+            cb.setOnClickListener(
+                v -> {
+                  if (cb.isChecked()) {
+                    mr.action =
+                        Statements.STATUS_INST_FULL_FOUND.equals(mr.status)
+                            ? Statements.ACTION_VOID_FULL_AND_ADD
+                            : Statements.ACTION_ADD;
+                    mr.selected = true;
+                  } else {
+                    mr.action = Statements.ACTION_SKIP;
+                    mr.selected = false;
+                  }
+                  refreshAll[0].run();
+                });
+            top.addView(cb, -2, -2);
+
+            String bText;
+            int bBg, bFg;
+            if (Statements.STATUS_NEW.equals(mr.status)) {
+              if (mr.item.instCur > 0 && mr.item.instTotal >= 2) {
+                bText = t("ผ่อน " + mr.item.instCur + "/" + mr.item.instTotal, "Inst " + mr.item.instCur + "/" + mr.item.instTotal);
+                bBg = 0xffefe8fb;
+                bFg = 0xff6246b0;
+              } else {
+                bText = t("ใหม่", "New");
+                bBg = 0xffe6f4ef;
+                bFg = 0xff006b5b;
+              }
+            } else if (Statements.STATUS_INST_FULL_FOUND.equals(mr.status)) {
+              bText = t("พบยอดเต็มเดิม", "Full amt found");
+              bBg = 0xfffff3e0;
+              bFg = 0xffb25000;
+            } else if (Statements.STATUS_NEAR_DUPLICATE.equals(mr.status)) {
+              bText = t("ยอดต่างเล็กน้อย", "Near match");
+              bBg = 0xfffff3e0;
+              bFg = 0xffb25000;
+            } else if (Statements.STATUS_INST_PLAN_SKIPPED.equals(mr.status)) {
+              bText = t("นับยอดเต็มแล้ว", "Full counted");
+              bBg = 0xffebefed;
+              bFg = 0xff55635d;
+            } else if (Statements.STATUS_PAYMENT_OR_CREDIT.equals(mr.status)) {
+              bText = mr.item.isPayment ? t("ชำระบิลบัตร", "Bill pay") : t("คืนเงิน/เครดิต", "Refund");
+              bBg = 0xffebefed;
+              bFg = 0xff55635d;
+            } else {
+              bText = t("ซ้ำแล้ว", "Duplicate");
+              bBg = 0xffebefed;
+              bFg = 0xff55635d;
+            }
+            badge(top, bText, bBg, bFg);
+
+            TextView dt = new TextView(this);
+            dt.setText(mr.item.date);
+            dt.setTextSize(11.5f);
+            dt.setTextColor(0xff55635d);
+            dt.setPadding(dp(6), 0, dp(6), 0);
+            top.addView(dt, new LinearLayout.LayoutParams(0, -2, 1));
+
+            TextView amt = new TextView(this);
+            amt.setText((mr.item.isCredit ? "-" : "") + baht(mr.item.cents));
+            amt.setTextSize(15.5f);
+            amt.setTextColor(mr.item.isCredit ? 0xff006b5b : 0xff141d1a);
+            amt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            top.addView(amt, -2, -2);
+            card.addView(top, -1, -2);
+
+            TextView desc = line(card, mr.item.description, 14);
+            desc.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+
+            // Inline category pill (tappable to change)
+            LinearLayout metaRow = row();
+            metaRow.setPadding(0, dp(4), 0, dp(2));
+            String catLabel =
+                mr.item.category.isEmpty()
+                    ? t("＋ เลือกหมวด", "＋ Category")
+                    : mr.item.category + " ▾";
+            TextView catPill =
+                badge(
+                    metaRow,
+                    catLabel,
+                    mr.item.category.isEmpty() ? 0xfff0f5f2 : 0xffe6f4ef,
+                    mr.item.category.isEmpty() ? 0xff55635d : 0xff006b5b);
+            catPill.setOnClickListener(
+                v -> {
+                  List<String> opts = new ArrayList<>();
+                  opts.add(t("ไม่ระบุ", "None"));
+                  opts.addAll(groupCats);
+                  new AlertDialog.Builder(this)
+                      .setTitle(mr.item.description)
+                      .setItems(
+                          opts.toArray(new String[0]),
+                          (d, idx) -> {
+                            mr.item.category = idx == 0 ? "" : opts.get(idx);
+                            refreshAll[0].run();
+                          })
+                      .show();
+                });
+            if (!mr.item.note.isEmpty()) {
+              TextView nt = new TextView(this);
+              nt.setText("  " + mr.item.note);
+              nt.setTextSize(11.5f);
+              nt.setTextColor(0xff55635d);
+              metaRow.addView(nt, -2, -2);
+            }
+            card.addView(metaRow, -1, -2);
+
+            String reason = I18n.en ? mr.reasonEn : mr.reasonTh;
+            if (!reason.isEmpty()) muted(card, reason, 12);
+
+            // Special 1-tap action chips for NEAR_DUPLICATE (e.g. FX rate difference)
+            if (Statements.STATUS_NEAR_DUPLICATE.equals(mr.status) && mr.matched != null) {
+              FlowLayout acts = new FlowLayout(this);
+              acts.setPadding(0, dp(6), 0, 0);
+              m3Chip(
+                  acts,
+                  t("ข้าม", "Skip"),
+                  Statements.ACTION_SKIP.equals(mr.action),
+                  () -> {
+                    mr.action = Statements.ACTION_SKIP;
+                    mr.selected = false;
+                    refreshAll[0].run();
+                  });
+              if (!"__slip__".equals(mr.matched.groupId)) {
+                m3Chip(
+                    acts,
+                    t("อัปเดตยอดเดิมเป็น " + baht(mr.item.cents), "Update to " + baht(mr.item.cents)),
+                    Statements.ACTION_UPDATE_AMOUNT.equals(mr.action),
+                    () -> {
+                      mr.action = Statements.ACTION_UPDATE_AMOUNT;
+                      mr.selected = true;
+                      refreshAll[0].run();
+                    });
+              }
+              m3Chip(
+                  acts,
+                  t("เพิ่มใหม่", "Add new"),
+                  Statements.ACTION_ADD.equals(mr.action),
+                  () -> {
+                    mr.action = Statements.ACTION_ADD;
+                    mr.selected = true;
+                    refreshAll[0].run();
+                  });
+              card.addView(acts, -1, -2);
+            }
+
+            // Special 1-tap action chips for INST_FULL_FOUND (Installment 01/N matching full amount)
+            if (Statements.STATUS_INST_FULL_FOUND.equals(mr.status) && mr.matched != null) {
+              FlowLayout acts = new FlowLayout(this);
+              acts.setPadding(0, dp(6), 0, 0);
+              if (!"__slip__".equals(mr.matched.groupId)) {
+                m3Chip(
+                    acts,
+                    t("เปลี่ยนเป็นลงรายเดือน", "Switch to monthly"),
+                    Statements.ACTION_VOID_FULL_AND_ADD.equals(mr.action),
+                    () -> {
+                      mr.action = Statements.ACTION_VOID_FULL_AND_ADD;
+                      mr.selected = true;
+                      refreshAll[0].run();
+                    });
+              }
+              m3Chip(
+                  acts,
+                  t("นับยอดเต็มไปแล้ว (ข้ามทุกงวด)", "Full counted (skip all)"),
+                  Statements.ACTION_MARK_FULL_SKIP.equals(mr.action),
+                  () -> {
+                    mr.action = Statements.ACTION_MARK_FULL_SKIP;
+                    mr.selected = false;
+                    refreshAll[0].run();
+                  });
+              m3Chip(
+                  acts,
+                  t("เพิ่มใหม่", "Add new"),
+                  Statements.ACTION_ADD.equals(mr.action),
+                  () -> {
+                    mr.action = Statements.ACTION_ADD;
+                    mr.selected = true;
+                    refreshAll[0].run();
+                  });
+              card.addView(acts, -1, -2);
+            }
+          }
+          updateFooter.run();
+        };
+
+    saveBtn.setOnClickListener(
+        v -> {
+          try {
+            SharedPreferences dst = targetPrefs[0];
+            String paid = selectedPayer[0];
+            String split = "";
+            for (String mId : ids)
+              if (splitSet.contains(mId)) split += (split.isEmpty() ? "" : ",") + mId;
+            if (split.isEmpty()) split = paid;
+
+            SharedPreferences.Editor ed = dst.edit();
+            Set<String> extraSyncGroups = new LinkedHashSet<>();
+            List<String> fpsToRecord = new ArrayList<>();
+            int savedCnt = 0, updatedCnt = 0, voidedCnt = 0, skippedPlansCnt = 0;
+
+            for (Statements.MatchResult mr : summary.results) {
+              if (Statements.ACTION_SKIP.equals(mr.action)) continue;
+
+              if (Statements.ACTION_MARK_FULL_SKIP.equals(mr.action)) {
+                String lbl =
+                    mr.item.description
+                        + " ("
+                        + baht(mr.item.cents)
+                        + " × "
+                        + mr.item.instTotal
+                        + t(" งวด)", " mos)");
+                PdfVault.addSkippedFullPlan(this, mr.item.instPlanKey, lbl);
+                fpsToRecord.add(mr.item.fingerprint);
+                skippedPlansCnt++;
+                continue;
+              }
+
+              if (Statements.ACTION_UPDATE_AMOUNT.equals(mr.action) && mr.matched != null) {
+                if (mutateExistingEntry(mr.matched.groupId, mr.matched.id, mr.item.amount, false)) {
+                  extraSyncGroups.add(mr.matched.groupId);
+                  fpsToRecord.add(mr.item.fingerprint);
+                  updatedCnt++;
+                }
+                continue;
+              }
+
+              if (Statements.ACTION_VOID_FULL_AND_ADD.equals(mr.action) && mr.matched != null) {
+                if (mutateExistingEntry(mr.matched.groupId, mr.matched.id, null, true)) {
+                  extraSyncGroups.add(mr.matched.groupId);
+                  voidedCnt++;
+                }
+              }
+
+              if (Statements.ACTION_ADD.equals(mr.action)
+                  || Statements.ACTION_VOID_FULL_AND_ADD.equals(mr.action)) {
+                String id = UUID.randomUUID().toString();
+                String bankVal = mr.item.bank;
+                if (!Arrays.asList(banks).contains(bankVal)) bankVal = "อื่น ๆ";
+                JSONObject j =
+                    new JSONObject()
+                        .put("id", id)
+                        .put("date", mr.item.date)
+                        .put("description", mr.item.description)
+                        .put("amount", mr.item.amount)
+                        .put("paid_by", paid)
+                        .put("split", split)
+                        .put("type", "expense")
+                        .put("category", mr.item.category)
+                        .put("note", mr.item.note)
+                        .put("payment_method", "บัตรเครดิต")
+                        .put("bank", bankVal)
+                        .put("source", "App")
+                        .put("status", "active")
+                        .put("version", "")
+                        .put("change", UUID.randomUUID().toString());
+                ed.putString("out-" + id, j.toString());
+                ed.putString("dest:" + id, mr.item.description);
+                String dk = destinationKey(mr.item.description);
+                if (!dk.isEmpty() && !mr.item.category.isEmpty())
+                  ed.putString("defaultCat:" + dk, mr.item.category);
+                fpsToRecord.add(mr.item.fingerprint);
+                savedCnt++;
+              }
+            }
+
+            if (savedCnt == 0 && updatedCnt == 0 && skippedPlansCnt == 0) {
+              toast(t("ยังไม่ได้เลือกรายการ", "No items selected"));
+              return;
+            }
+            if (savedCnt > 0 && !ed.commit()) throw new IOException();
+            PdfVault.recordImportedFingerprints(this, fpsToRecord);
+            PdfVault.setLastGroupForIssuer(this, issuer, targetGroupId[0]);
+
+            if (!targetGroupId[0].equals(Groups.activeId(this))) {
+              Groups.setActive(this, targetGroupId[0]);
+              p = dst;
+              status = "";
+              entryLimit = 100;
+            }
+            dlg.dismiss();
+            tab = 2; // Jump to Entries to see imported transactions
+            render();
+            sync();
+            for (String gid : extraSyncGroups) {
+              if (!gid.equals(targetGroupId[0]) && !Groups.LOCAL_ID.equals(gid)) {
+                SharedPreferences gp = Groups.prefs(this, gid);
+                if (gp.contains("url")) network.execute(() -> { try { Sync.run(gp); } catch (Exception ignored) {} });
+              }
+            }
+            StringBuilder msg = new StringBuilder();
+            if (savedCnt > 0) msg.append(t("บันทึก " + savedCnt + " รายการ", "Saved " + savedCnt));
+            if (voidedCnt > 0)
+              msg.append(msg.length() > 0 ? " • " : "")
+                  .append(t("ยกเลิกยอดเต็ม " + voidedCnt, "Voided " + voidedCnt));
+            if (updatedCnt > 0)
+              msg.append(msg.length() > 0 ? " • " : "")
+                  .append(t("อัปเดตยอด " + updatedCnt, "Updated " + updatedCnt));
+            if (skippedPlansCnt > 0)
+              msg.append(msg.length() > 0 ? " • " : "")
+                  .append(t("จำแผนผ่อน " + skippedPlansCnt, "Remembered " + skippedPlansCnt + " plan(s)"));
+            toast(msg.toString());
+          } catch (Exception ex) {
+            toast(t("บันทึกไม่สำเร็จ กรุณาลองใหม่", "Save failed, please try again"));
+          }
+        });
+
+    refreshAll[0].run();
+    dlg.setContentView(root);
+    dlg.show();
+  }
+
+  boolean mutateExistingEntry(String groupId, String entryId, String newAmount, boolean voidEntry) {
+    if (groupId == null || groupId.isEmpty() || "__slip__".equals(groupId)) return false;
+    SharedPreferences gp = Groups.prefs(this, groupId);
+    JSONObject target = null;
+    String outRaw = gp.getString("out-" + entryId, "");
+    if (!outRaw.isEmpty()) {
+      try {
+        target = new JSONObject(outRaw);
+      } catch (Exception ignored) {
+      }
+    }
+    if (target == null) {
+      try {
+        JSONArray cache = new JSONArray(gp.getString("cache", "[]"));
+        for (int i = 0; i < cache.length(); i++) {
+          JSONObject r = cache.getJSONObject(i);
+          if (entryId.equals(r.optString("id"))) {
+            target = r;
+            break;
+          }
+        }
+      } catch (Exception ignored) {
+      }
+    }
+    if (target == null) return false;
+    try {
+      if (newAmount != null && !newAmount.isEmpty()) target.put("amount", newAmount);
+      if (voidEntry) target.put("status", "void");
+      target.put("change", UUID.randomUUID().toString());
+      return gp.edit().putString("out-" + entryId, target.toString()).commit();
+    } catch (Exception ex) {
+      return false;
+    }
   }
 }

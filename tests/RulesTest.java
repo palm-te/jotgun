@@ -1,5 +1,7 @@
 package th.co.harngun;
 
+import th.co.harngun.Rules.Statements;
+
 import static java.util.Arrays.asList;
 
 public class RulesTest {
@@ -171,6 +173,94 @@ public class RulesTest {
       eq(false, Rules.bankAlbum(nonBank, "Pictures/" + nonBank + "/"));
     eq(true, Rules.candidate(false, "85.00", "", "85.00 บาท"));
     eq(true, Rules.candidate(false, "120.00", "", "PromptPay 120.00"));
+
+    // Credit card bill-payment slip detection
+    eq(true, Rules.isCreditCardBillPayment("บัตรเครดิตกสิกรไทย", ""));
+    eq(true, Rules.isCreditCardBillPayment("KTC Credit Card", ""));
+    eq(true, Rules.isCreditCardBillPayment("ttb credit card", ""));
+    eq(true, Rules.isCreditCardBillPayment("Krungsri First Choice", ""));
+    eq(false, Rules.isCreditCardBillPayment("Starbucks Coffee", "กาแฟ"));
+
+    // Card issuer detection & Sheets bank mapping
+    eq("KBank", Statements.detectCardIssuer("KASIKORNBANK Credit Card Statement", "stmt.pdf"));
+    eq("KTC", Statements.detectCardIssuer("Krungthai Card Public Company Limited", "ktc_dec.pdf"));
+    eq("ttb", Statements.detectCardIssuer("TMBThanachart Bank so goood", "ttb.pdf"));
+    eq("Krungsri", Statements.detectCardIssuer("Krungsri Credit Card UCHOOSE", "bay.pdf"));
+    eq("KBank", Statements.issuerToBank("KBank"));
+    eq("KTB", Statements.issuerToBank("KTC"));
+    eq("ttb", Statements.issuerToBank("ttb"));
+    eq("BAY", Statements.issuerToBank("Krungsri"));
+
+    // Installment tag parsing
+    int[] inst1 = Statements.parseInstallment("APPLE STORE BANGKOK (IPP 01/10)");
+    eq(true, inst1 != null && inst1[0] == 1 && inst1[1] == 10);
+    int[] inst2 = Statements.parseInstallment("SHOPEE งวดที่ 2/6");
+    eq(true, inst2 != null && inst2[0] == 2 && inst2[1] == 6);
+    int[] inst3 = Statements.parseInstallment("LAZADA SO GOOOD 01/03");
+    eq(true, inst3 != null && inst3[0] == 1 && inst3[1] == 3);
+    eq(true, Statements.parseInstallment("STARBUCKS COFFEE 15/12/26") == null);
+
+    // Offline PDF text parser (KBank / ttb / KTC / Krungsri style rows)
+    String sampleStmt =
+        "TMBThanachart Bank (ttb) Credit Card Statement\n"
+            + "Statement Date 25/12/2026\n"
+            + "Previous Balance 10,000.00\n"
+            + "10/12/26 11/12/26 PAYMENT RECEIVED - THANK YOU 10,000.00 CR\n"
+            + "15/12/26 16/12/26 STARBUCKS COFFEE THAILAND 165.00\n"
+            + "15/12/26 16/12/26 STARBUCKS COFFEE THAILAND 165.00\n"
+            + "16/12/26 17/12/26 UNIQLO TOKYO JPY 1,028.00\n"
+            + "18/12/26 19/12/26 APPLE STORE BANGKOK (IPP 01/10) 3,000.00\n"
+            + "20/12/26 20/12/26 CENTRAL DEPARTMENT STORE 6,000.00\n"
+            + "20/12/26 20/12/26 SO GOOOD CONVERTED TO IPP 6,000.00 CR\n"
+            + "20/12/26 20/12/26 CENTRAL DEPARTMENT STORE SO GOOOD 01/03 2,000.00\n"
+            + "Total New Balance 16,358.00\n";
+    java.util.List<Statements.Item> parsedStmt = Statements.parseOfflineText(sampleStmt, "ttb_dec.pdf", 2026);
+    eq(8, parsedStmt.size());
+    eq("2026-12-15", parsedStmt.get(1).date);
+    eq(16500L, parsedStmt.get(1).cents);
+    eq("ttb", parsedStmt.get(1).bank);
+    eq(true, parsedStmt.get(0).isPayment);
+
+    // 3-Tier Deduplication + Conversion Pair Cancellation + Installment Reconciliation
+    java.util.List<Statements.ExistingEntry> existing =
+        asList(
+            new Statements.ExistingEntry("e1", "g1", "กลุ่มหลัก", "2026-12-15", 16500L, "Starbucks", "ttb", "บัตรเครดิต", ""),
+            new Statements.ExistingEntry("e2", "g1", "กลุ่มหลัก", "2026-12-16", 100000L, "UNIQLO TOKYO", "ttb", "บัตรเครดิต", ""),
+            new Statements.ExistingEntry("e3", "g1", "กลุ่มหลัก", "2026-12-18", 3000000L, "Apple Store", "ttb", "บัตรเครดิต", ""));
+    Statements.ReconcileSummary rec =
+        Statements.reconcile(parsedStmt, existing, java.util.Collections.emptySet(), java.util.Collections.emptySet());
+    // Conversion pair (+6000 / -6000 SO GOOOD) should be auto-cancelled!
+    eq(1, rec.cancelledConvertCount);
+    eq(6, rec.results.size());
+    // 0: Payment Received -> excluded
+    eq(Statements.STATUS_PAYMENT_OR_CREDIT, rec.results.get(0).status);
+    // 1: First Starbucks 165 -> 1-to-1 DUPLICATE
+    eq(Statements.STATUS_DUPLICATE, rec.results.get(1).status);
+    // 2: Second same-day Starbucks 165 -> NEW (strict 1-to-1 matching!)
+    eq(Statements.STATUS_NEW, rec.results.get(2).status);
+    // 3: UNIQLO 1028 vs 1000 (2.8% FX diff) -> NEAR_DUPLICATE
+    eq(Statements.STATUS_NEAR_DUPLICATE, rec.results.get(3).status);
+    // 4: APPLE STORE IPP 01/10 (3,000) vs existing full 30,000 -> INST_FULL_FOUND
+    eq(Statements.STATUS_INST_FULL_FOUND, rec.results.get(4).status);
+    eq("e3", rec.results.get(4).matched.id);
+    // 5: CENTRAL SO GOOOD 01/03 (2,000) -> NEW (conversion pair cancelled cleanly!)
+    eq(Statements.STATUS_NEW, rec.results.get(5).status);
+
+    // Month 2 installment (02/10) auto-skips when plan was marked "full counted"
+    String applePlanKey = rec.results.get(4).item.instPlanKey;
+    Statements.Item month2 =
+        new Statements.Item("2027-01-18", "APPLE STORE BANGKOK (IPP 02/10)", 300000L, "ttb", "ttb", "", false, false, 2, 10);
+    Statements.ReconcileSummary rec2 =
+        Statements.reconcile(asList(month2), java.util.Collections.emptyList(), java.util.Collections.emptySet(), java.util.Collections.singleton(applePlanKey));
+    eq(Statements.STATUS_INST_PLAN_SKIPPED, rec2.results.get(0).status);
+
+    // Re-importing already imported PDF statement -> fingerprints match #1 and #2 as DUPLICATE
+    java.util.Set<String> importedFps = new java.util.HashSet<>(asList(rec.results.get(1).item.fingerprint, rec.results.get(2).item.fingerprint));
+    Statements.ReconcileSummary rec3 =
+        Statements.reconcile(asList(parsedStmt.get(1), parsedStmt.get(2)), java.util.Collections.emptyList(), importedFps, java.util.Collections.emptySet());
+    eq(Statements.STATUS_DUPLICATE, rec3.results.get(0).status);
+    eq(Statements.STATUS_DUPLICATE, rec3.results.get(1).status);
+
     System.out.println(count + " passed");
   }
 }
