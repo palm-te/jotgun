@@ -2569,6 +2569,7 @@ public class Main extends Activity {
         ringWrap.addView(insightsCue, cueLp);
         hero.addView(ringWrap, -1, -2);
 
+        boolean hasPeriodIncome = periodIncome > 0;
         List<Integer> shownMembers = new ArrayList<>();
         for (int i = 0; i < roster.length; i++) {
           if (roster[i].isEmpty() && periodGroup.costs[i] == 0) continue;
@@ -2587,7 +2588,7 @@ public class Main extends Activity {
           tile.setPadding(dp(12), dp(8), dp(12), dp(8));
           style(tile, 0xfff7faf8, 16, 0xffe6efeb);
           tile.setOnClickListener(
-              v -> openExpenseAnalytics(rows, memberName, periodIncome > 0 ? 2 : 0));
+              v -> openExpenseAnalytics(rows, memberName, hasPeriodIncome ? 2 : 0));
           LinearLayout nameRow = row();
           View dot = new View(this);
           style(dot, RING_COLORS[i % RING_COLORS.length], 6, 0);
