@@ -505,6 +505,20 @@ assert.equal(recList.records.length,2);
 assert.ok(recList.records.some(r=>r.id==='rec-row-0001'&&r.source==='Sheet'));
 console.log('recoverSheet and recovery saveBatch passed');
 
+// Structured error codes, lock-free read-only list, and values-only backupAllGroups
+assert.equal(ctx.classifyErrorCode(new Error('LockService timeout waiting for lock')),'LOCK_TIMEOUT');
+assert.equal(ctx.classifyErrorCode(new Error('Service spreadsheets timed out (503)')),'SHEET_UNAVAILABLE');
+assert.equal(ctx.classifyErrorCode(new Error('ตรวจสิทธิ์')),'AUTH_FAILED');
+assert.equal(ctx.classifyErrorCode(new Error('อัปเดตแอป')),'UPDATE_REQUIRED');
+assert.equal(ctx.classifyErrorCode(new Error('amount')),'VALIDATION_ERROR');
+ctx.ContentService={MimeType:{JSON:'application/json'},createTextOutput:s=>({setMimeType(){return{getContent:()=>s}}})};
+const badPostOut=JSON.parse(ctx.doPost({postData:{contents:JSON.stringify({schema:4,action:'list',group:migGid,token:'bad-tok'})}}).getContent());
+assert.equal(badPostOut.code,'AUTH_FAILED');
+const bakRes=ctx.backupAllGroups();
+assert.ok(bakRes.ok&&bakRes.backups.length>=1&&bakRes.backups.every(b=>b.backupId&&b.group));
+console.log('Structured error codes, lock-free list, and values-only backupAllGroups passed');
+
+
 
 
 

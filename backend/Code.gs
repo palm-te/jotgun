@@ -600,14 +600,25 @@ function handle(q){
  }
  throw Error('ไม่พบคำสั่ง')
 }
+function classifyErrorCode(err){
+ const msg=String((err&&err.message)||err||'');
+ if(/lock|LockService/i.test(msg))return 'LOCK_TIMEOUT';
+ if(msg==='อัปเดตแอป')return 'UPDATE_REQUIRED';
+ if(/ตรวจสิทธิ์|เฉพาะเจ้าของ|ไม่มีสิทธิ์แก้ไข|หมดอายุ|ลิงก์ไม่ถูกต้อง/.test(msg))return 'AUTH_FAILED';
+ if(/Service|503|500|unavailable|timed out|timeout|openById|ตรวจหัวตาราง|Spreadsheet/i.test(msg))return 'SHEET_UNAVAILABLE';
+ return 'VALIDATION_ERROR';
+}
 function doPost(e){
  let out;
  try{
   const q=JSON.parse(e.postData.contents);
-  const bypassLock=q.action==='recoverSheet'||(q.action==='saveBatch'&&q.recover===true);
-  out=bypassLock?handle(q):locked(()=>handle(q));
+  const readOnlyOrRecover=['list','folders','hubGroups','recoverSheet'].includes(q.action)||(q.action==='saveBatch'&&q.recover===true);
+  out=readOnlyOrRecover?handle(q):locked(()=>handle(q));
  }
- catch(err){console.error('doPost failed:',err&&err.stack?err.stack:err);out={error:'ตรวจสิทธิ์ ชื่อสมาชิก หรือข้อมูลในชีต'}}
+ catch(err){
+  console.error('doPost failed:',err&&err.stack?err.stack:err);
+  out={error:'ตรวจสิทธิ์ ชื่อสมาชิก หรือข้อมูลในชีต',code:classifyErrorCode(err)};
+ }
  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON)
 }
 function doGet(e){
@@ -754,6 +765,48 @@ function upgradeTo5000(){
   const p=props(),t=sheet(),ss=t.getParent();
   expandSheetTo5000(p,t,ss,members(),true);
  })
+}
+
+// Optional monthly values-only Auto-Backup (zero formulas, never overloads Google Sheets).
+function backupAllGroups(){
+ const p=props();
+ const gs=hubGroups();
+ const targets=gs.length
+  ?gs.map(g=>({name:g.name,sheetId:g.sheetId,folderId:g.folderId||'root'}))
+  :(p.getProperty('SPREADSHEET_ID')?[{name:'JotGun',sheetId:p.getProperty('SPREADSHEET_ID'),folderId:'root'}]:[]);
+ const results=[];
+ for(const g of targets){
+  try{
+   const src=SpreadsheetApp.openById(g.sheetId);
+   const tx=src.getSheetByName('Transactions');
+   if(!tx)continue;
+   const lastRow=tx.getLastRow();
+   const vals=lastRow>0?tx.getRange(1,1,lastRow,14).getValues():[keys];
+   const ym=Utilities.formatDate(new Date(),src.getSpreadsheetTimeZone(),'yyyy-MM');
+   const bakName=g.name+' (AutoBackup '+ym+')';
+   const bakSs=SpreadsheetApp.create(bakName);
+   const bakSheet=bakSs.getSheets()[0];
+   bakSheet.setName('Transactions');
+   bakSheet.getRange(1,1,vals.length,14).setValues(vals);
+   bakSheet.setFrozenRows(1);
+   if(g.folderId&&g.folderId!=='root'){
+    try{DriveApp.getFileById(bakSs.getId()).moveTo(DriveApp.getFolderById(g.folderId))}catch(ignored){}
+   }
+   results.push({group:g.name,backupId:bakSs.getId(),rows:Math.max(0,vals.length-1)});
+  }catch(err){
+   console.error('backupAllGroups skipped:',g.name,err);
+  }
+ }
+ return {ok:true,backups:results};
+}
+
+// Run once in Apps Script to schedule automatic monthly values-only backups (1st of each month, 03:00).
+function enableMonthlyBackup(){
+ const exists=ScriptApp.getProjectTriggers().some(x=>x.getHandlerFunction()==='backupAllGroups');
+ if(!exists){
+  ScriptApp.newTrigger('backupAllGroups').timeBased().onMonthDay(1).atHour(3).create();
+ }
+ return {ok:true,enabled:true};
 }
 
 
