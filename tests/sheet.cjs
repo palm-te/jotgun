@@ -430,6 +430,38 @@ assert.equal(newClientList.records.some(r=>r.type==='income'&&r.id==='hub-inc-00
 assert.equal(JSON.stringify(newClientList.incomeCategories),JSON.stringify(['เงินเดือน','โบนัส','ปันผล']));
 console.log('Income Type A, supportsIncome compatibility, and shared incomeCategories passed');
 
+// saveBatch: bulk append in 1 setValues, update existing, idempotent retry, and conflict isolation
+const batchRes=ctx.handle({
+ schema:4,action:'saveBatch',group:migGid,id:migRoll.sheetId,token:migRes.group.token,
+ records:[
+  {base:'',record:{id:'batch-cc-0001',date:'2026-12-26',type:'expense',description:'TOPS MARKET',amount:'1420.00',paid_by:'A',split:'A',category:'อาหาร',note:'',status:'active',payment_method:'บัตรเครดิต',bank:'KBank',source:'App'}},
+  {base:'',record:{id:'batch-cc-0002',date:'2026-12-25',type:'expense',description:'STARBUCKS',amount:'165.00',paid_by:'A',split:'A',category:'อาหาร',note:'',status:'active',payment_method:'บัตรเครดิต',bank:'KBank',source:'App'}},
+  {base:'stale-ver',record:{id:'batch-cc-0003',date:'2026-12-24',type:'expense',description:'STALE',amount:'99.00',paid_by:'A',split:'A',category:'อาหาร',note:'',status:'active',payment_method:'บัตรเครดิต',bank:'KBank',source:'App'}}
+ ]
+});
+assert.ok(batchRes.ok);
+assert.equal(JSON.stringify(batchRes.saved),JSON.stringify(['batch-cc-0001','batch-cc-0002']));
+assert.equal(JSON.stringify(batchRes.conflicts),JSON.stringify(['batch-cc-0003']));
+assert.equal(batchRes.failed.length,0);
+const afterBatchList=ctx.handle({schema:4,action:'list',group:migGid,token:migRes.group.token,supportsTransfer:true,supportsIncome:true});
+assert.ok(afterBatchList.records.some(r=>r.id==='batch-cc-0001'&&r.amount==='1420.00'));
+assert.ok(afterBatchList.records.some(r=>r.id==='batch-cc-0002'&&r.amount==='165.00'));
+// Idempotent retry + update of an existing row in the same batch
+const existingVer=afterBatchList.records.find(r=>r.id==='batch-cc-0002').version;
+const batchRes2=ctx.handle({
+ schema:4,action:'saveBatch',group:migGid,id:migRoll.sheetId,token:migRes.group.token,
+ records:[
+  {base:'',record:{id:'batch-cc-0001',date:'2026-12-26',type:'expense',description:'TOPS MARKET',amount:'1420.00',paid_by:'A',split:'A',category:'อาหาร',note:'',status:'active',payment_method:'บัตรเครดิต',bank:'KBank',source:'App'}},
+  {base:existingVer,record:{id:'batch-cc-0002',date:'2026-12-25',type:'expense',description:'STARBUCKS CENTRAL',amount:'180.00',paid_by:'A',split:'A',category:'อาหาร',note:'',status:'active',payment_method:'บัตรเครดิต',bank:'KBank',source:'App'}}
+ ]
+});
+assert.ok(batchRes2.ok);
+assert.equal(JSON.stringify(batchRes2.saved),JSON.stringify(['batch-cc-0001','batch-cc-0002']));
+const afterBatchList2=ctx.handle({schema:4,action:'list',group:migGid,token:migRes.group.token,supportsTransfer:true,supportsIncome:true});
+assert.equal(afterBatchList2.records.find(r=>r.id==='batch-cc-0002').amount,'180.00');
+console.log('saveBatch bulk append, update, idempotent retry, and conflict isolation passed');
+
+
 
 
 

@@ -113,6 +113,49 @@ function save(t,data,obj,base,maxRows=MAX_ROWS,memberList=null){
  const values=keys.map(k=>k==='amount'?Number(r[k]):/^[=+@'-]/.test(r[k])?"'"+r[k]:r[k]);
  t.getRange(line,1,1,14).setValues([values]);return {ok:true}
 }
+function saveBatch(t,data,items,maxRows=MAX_ROWS,memberList=null){
+ check(Array.isArray(items)&&items.length>0&&items.length<=100,'จำนวนรายการไม่ถูกต้อง');
+ const saved=[],conflicts=[],failed=[],updates=[],appends=[];
+ const startAppendRow=t.getLastRow()+1;
+ let nextRow=startAppendRow,needsCalcV2=false;
+ const nowIso=new Date().toISOString();
+ for(const entry of items){
+  const obj=entry&&entry.record?entry.record:entry;
+  const base=entry&&entry.record?String(entry.base||''):String((obj&&obj.version)||'');
+  if(!obj||typeof obj!=='object'||!obj.id){failed.push('');continue}
+  const old=data.list.find(x=>x.id===obj.id);
+  if(!old&&(base||data.ids.has(obj.id))){conflicts.push(obj.id);continue}
+  let r;
+  try{
+   r=normalize({...obj,source:old?old.source:obj.source},data.names);
+   if(old&&old.version===r.version){saved.push(r.id);continue}
+   if(old&&old.version!==base){conflicts.push(r.id);continue}
+   check(old||['Slip','App'].includes(r.source),'source');
+  }catch(err){failed.push(obj.id);continue}
+  if(r.split.includes('=')||r.type==='income')needsCalcV2=true;
+  r.updated_at=nowIso;
+  const values=keys.map(k=>k==='amount'?Number(r[k]):/^[=+@'-]/.test(r[k])?"'"+r[k]:r[k]);
+  if(old){
+   updates.push({row:old.row,values});
+   old.version=r.version;
+   saved.push(r.id);
+  }else{
+   if(nextRow>maxRows+1){failed.push(r.id);continue}
+   appends.push(values);
+   data.list.push({...r,row:nextRow});
+   data.ids.set(r.id,1);
+   nextRow++;
+   saved.push(r.id);
+  }
+ }
+ if(needsCalcV2){
+  const ss=t.getParent();
+  ensureCustomSplitSheet(props(),t,ss,memberList||data.names.map(name=>({name})),maxRows);
+ }
+ for(const u of updates)t.getRange(u.row,1,1,14).setValues([u.values]);
+ if(appends.length)t.getRange(startAppendRow,1,appends.length,14).setValues(appends);
+ return {ok:true,saved,conflicts,failed}
+}
 
 // Compute greedy net settlements (in cents) matching Group.java for period rollover carry-forward.
 function computeTransfers(list,names){
@@ -504,6 +547,7 @@ function handle(q){
  if(q.action==='categories')return saveCategories(p,categoryKey,q);
  if(q.action==='incomeCategories')return saveCategories(p,incomeCategoryKey,q);
  if(q.action==='save')return save(t,read(t,list.map(x=>x.name)),q.record,q.base,maxRows,list);
+ if(q.action==='saveBatch')return saveBatch(t,read(t,list.map(x=>x.name)),q.records,maxRows,list);
  check(owner,'เฉพาะเจ้าของ');
  if(q.action==='migrateLegacy')return migrateLegacyToHubImpl(p,q);
  if(q.action==='invite')return invite(ss,list,q,groupObj);

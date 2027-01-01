@@ -462,9 +462,55 @@ class Sync {
     }
     state.commit();
     boolean sent = false;
+    List<JSONObject> pendingOut = new ArrayList<>();
     for (String key : p.getAll().keySet())
-      if (key.startsWith("out-")) {
-        JSONObject row = new JSONObject(p.getString(key, ""));
+      if (key.startsWith("out-")) pendingOut.add(new JSONObject(p.getString(key, "")));
+    boolean batchSupported = pendingOut.size() >= 2;
+    if (batchSupported) {
+      int chunkSize = 50;
+      for (int off = 0; off < pendingOut.size(); off += chunkSize) {
+        int end = Math.min(off + chunkSize, pendingOut.size());
+        JSONArray batch = new JSONArray();
+        for (int i = off; i < end; i++) {
+          JSONObject row = pendingOut.get(i);
+          batch.put(new JSONObject().put("record", row).put("base", row.optString("version")));
+        }
+        JSONObject result =
+            call(
+                url,
+                token,
+                member,
+                withGroup(
+                    p,
+                    new JSONObject()
+                        .put("action", "saveBatch")
+                        .put("id", id)
+                        .put("records", batch)));
+        if (result.optBoolean("ok")) {
+          JSONArray savedArr = result.optJSONArray("saved");
+          if (savedArr != null && savedArr.length() > 0) sent = true;
+          JSONArray confArr = result.optJSONArray("conflicts");
+          if (confArr != null && confArr.length() > 0) {
+            SharedPreferences.Editor ce = p.edit();
+            for (int i = 0; i < confArr.length(); i++)
+              ce.putBoolean("conflict-" + confArr.getString(i), true);
+            ce.apply();
+          }
+          JSONArray failArr = result.optJSONArray("failed");
+          if (failArr != null && failArr.length() > 0)
+            return I18n.t(
+                "บันทึกไม่สำเร็จ ตรวจข้อมูลและขนาดชีต", "Save failed. Check data and sheet size.");
+        } else if (off == 0) {
+          batchSupported = false;
+          break;
+        } else {
+          return I18n.t(
+              "บันทึกไม่สำเร็จ ตรวจข้อมูลและขนาดชีต", "Save failed. Check data and sheet size.");
+        }
+      }
+    }
+    if (!batchSupported) {
+      for (JSONObject row : pendingOut) {
         JSONObject result =
             call(
                 url,
@@ -484,6 +530,7 @@ class Sync {
           return I18n.t(
               "บันทึกไม่สำเร็จ ตรวจข้อมูลและขนาดชีต", "Save failed. Check data and sheet size.");
       }
+    }
     if (sent) {
       q = call(url, token, member, withGroup(p, new JSONObject().put("action", "list")));
       if (!q.optBoolean("ok") || !id.equals(q.optString("id")))
