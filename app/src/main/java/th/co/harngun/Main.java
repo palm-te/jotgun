@@ -31,7 +31,7 @@ public class Main extends Activity {
   TextView[] navLabels = new TextView[4];
   static final String MONTH_ALL = "ALL";
   static final String FILTER_NONE = "__NONE__";
-  int entryFilter = 0, lastInboxCount = 0, entryLimit = 100, settingsCatTab = 0;
+  int entryFilter = 0, lastInboxCount = 0, entryLimit = 100, settingsCatTab = 0, monthSwipeAnimDir = 0;
   String selectedMonth = "",
       entryMonthFilter = "",
       entryCategoryFilter = "",
@@ -2678,13 +2678,77 @@ public class Main extends Activity {
         heroTitle.setTextColor(0xff141d1a);
         heroTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         heroTop.addView(heroTitle, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView monthBtn =
-            badge(
-                heroTop,
-                (MONTH_ALL.equals(curM) ? t("ทั้งหมด", "All") : curM) + " ▾",
-                0xffe6f4ef,
-                0xff006b5b);
-        monthBtn.setOnClickListener(
+        // Clean ‹ 2027-01 › month pill (tap center to open month picker; tap ‹ / › or swipe chart to step months)
+        String oldestYm = nowYm;
+        for (JSONObject r : rows) {
+          String d = r.optString("date");
+          if (d.length() >= 7) {
+            String ym = d.substring(0, 7);
+            if (ym.compareTo(oldestYm) < 0) oldestYm = ym;
+          }
+        }
+        String finalOldestYm = oldestYm;
+        boolean canPrevMonth = MONTH_ALL.equals(curM) || curM.compareTo(finalOldestYm) > 0;
+        boolean canNextMonth = !MONTH_ALL.equals(curM) && curM.compareTo(nowYm) < 0;
+        java.util.function.IntConsumer stepOverviewMonth =
+            delta -> {
+              if (delta < 0) {
+                if (MONTH_ALL.equals(curM)) {
+                  selectedMonth = nowYm;
+                } else {
+                  if (curM.compareTo(finalOldestYm) <= 0) {
+                    toast(t("ถึงเดือนเก่าสุดที่มีข้อมูลแล้ว", "Reached earliest month with data"));
+                    return;
+                  }
+                  try {
+                    selectedMonth = YearMonth.parse(curM).minusMonths(1).toString();
+                  } catch (Exception ignored) {
+                    return;
+                  }
+                }
+                monthSwipeAnimDir = -1;
+                render();
+              } else if (delta > 0) {
+                if (MONTH_ALL.equals(curM) || curM.compareTo(nowYm) >= 0) {
+                  toast(t("อยู่เดือนปัจจุบันแล้ว", "Already at current month"));
+                  return;
+                }
+                try {
+                  String nxt = YearMonth.parse(curM).plusMonths(1).toString();
+                  selectedMonth = nxt.compareTo(nowYm) > 0 ? nowYm : nxt;
+                } catch (Exception ignored) {
+                  return;
+                }
+                monthSwipeAnimDir = 1;
+                render();
+              }
+            };
+
+        LinearLayout monthPill = row();
+        monthPill.setPadding(dp(4), dp(2), dp(4), dp(2));
+        style(monthPill, 0xffe6f4ef, 18, 0);
+
+        TextView prevArrow = new TextView(this);
+        prevArrow.setText("‹");
+        prevArrow.setTextSize(16);
+        prevArrow.setTextColor(canPrevMonth ? 0xff005144 : 0xff9cb5ac);
+        prevArrow.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        prevArrow.setGravity(Gravity.CENTER);
+        prevArrow.setPadding(dp(8), dp(2), dp(6), dp(2));
+        prevArrow.setOnClickListener(
+            v -> {
+              v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+              stepOverviewMonth.accept(-1);
+            });
+        monthPill.addView(prevArrow, -2, -2);
+
+        TextView monthCenter = new TextView(this);
+        monthCenter.setText(MONTH_ALL.equals(curM) ? t("ทั้งหมด", "All") : curM);
+        monthCenter.setTextSize(12);
+        monthCenter.setTextColor(0xff006b5b);
+        monthCenter.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        monthCenter.setPadding(dp(4), dp(4), dp(4), dp(4));
+        monthCenter.setOnClickListener(
             v ->
                 openMonthPicker(
                     rows,
@@ -2693,12 +2757,74 @@ public class Main extends Activity {
                       selectedMonth = picked;
                       render();
                     }));
+        monthPill.addView(monthCenter, -2, -2);
+
+        TextView nextArrow = new TextView(this);
+        nextArrow.setText("›");
+        nextArrow.setTextSize(16);
+        nextArrow.setTextColor(canNextMonth ? 0xff005144 : 0xff9cb5ac);
+        nextArrow.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        nextArrow.setGravity(Gravity.CENTER);
+        nextArrow.setPadding(dp(6), dp(2), dp(8), dp(2));
+        nextArrow.setOnClickListener(
+            v -> {
+              v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+              stepOverviewMonth.accept(1);
+            });
+        monthPill.addView(nextArrow, -2, -2);
+        heroTop.addView(monthPill, -2, -2);
         hero.addView(heroTop, -1, -2);
 
         LinearLayout ringWrap = new LinearLayout(this);
         ringWrap.setOrientation(LinearLayout.VERTICAL);
         ringWrap.setGravity(Gravity.CENTER_HORIZONTAL);
-        ringWrap.setOnClickListener(v -> openExpenseAnalytics(rows, "", 0));
+        int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
+        float[] swipeStart = {0f, 0f};
+        boolean[] swipeLocked = {false};
+        ringWrap.setOnTouchListener(
+            (v, ev) -> {
+              int act = ev.getActionMasked();
+              if (act == MotionEvent.ACTION_DOWN) {
+                swipeStart[0] = ev.getX();
+                swipeStart[1] = ev.getY();
+                swipeLocked[0] = false;
+                return true;
+              } else if (act == MotionEvent.ACTION_MOVE) {
+                float dx = ev.getX() - swipeStart[0];
+                float dy = ev.getY() - swipeStart[1];
+                if (!swipeLocked[0] && Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.2f) {
+                  swipeLocked[0] = true;
+                  if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                if (swipeLocked[0]) {
+                  v.setTranslationX(Math.max(-dp(48), Math.min(dp(48), dx * 0.35f)));
+                  return true;
+                }
+                return false;
+              } else if (act == MotionEvent.ACTION_UP) {
+                float dx = ev.getX() - swipeStart[0];
+                float dy = ev.getY() - swipeStart[1];
+                if (swipeLocked[0]) {
+                  if (Math.abs(dx) > dp(42) && Math.abs(dx) > Math.abs(dy) * 1.2f) {
+                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    stepOverviewMonth.accept(dx > 0 ? -1 : 1);
+                  } else {
+                    v.animate().translationX(0f).setDuration(140).start();
+                  }
+                  return true;
+                }
+                if (Math.abs(dx) <= touchSlop && Math.abs(dy) <= touchSlop) {
+                  openExpenseAnalytics(rows, "", 0);
+                  return true;
+                }
+                return false;
+              } else if (act == MotionEvent.ACTION_CANCEL) {
+                v.animate().translationX(0f).setDuration(120).start();
+                swipeLocked[0] = false;
+                return false;
+              }
+              return false;
+            });
         DonutRingView ring =
             new DonutRingView(
                 this,
@@ -2721,6 +2847,12 @@ public class Main extends Activity {
         LinearLayout.LayoutParams cueLp = new LinearLayout.LayoutParams(-2, -2);
         cueLp.setMargins(0, 0, 0, dp(8));
         ringWrap.addView(insightsCue, cueLp);
+        if (monthSwipeAnimDir != 0) {
+          ringWrap.setTranslationX(monthSwipeAnimDir > 0 ? dp(28) : -dp(28));
+          ringWrap.setAlpha(0.35f);
+          ringWrap.animate().translationX(0f).alpha(1f).setDuration(190).start();
+          monthSwipeAnimDir = 0;
+        }
         hero.addView(ringWrap, -1, -2);
 
         boolean hasPeriodIncome = periodIncome > 0;
@@ -3367,15 +3499,16 @@ public class Main extends Activity {
         LinearLayout filters = row();
         String[] filterLabels = {
           t("ทั้งหมด", "All"),
-          t("รายจ่าย", "Expense"),
-          t("รายรับ", "Income"),
-          t("คืนเงิน", "Settle"),
-          t("โอนเอง", "Transfer")
+          t("↗ รายจ่าย", "↗ Expense"),
+          t("↙ รายรับ", "↙ Income"),
+          t("↩ คืนเงิน", "↩ Settle"),
+          t("⇄ โอนเอง", "⇄ Transfer")
         };
+        int[] filterColors = {0xff006b5b, 0xffc63d32, 0xff0f8a5f, 0xffb85d00, 0xff3b5ccc};
         for (int i = 0; i < filterLabels.length; i++) {
           int idx = i;
           boolean active = entryFilter == idx;
-          int actBg = idx == 2 ? 0xff0f8a5f : 0xff006b5b;
+          int actBg = filterColors[idx];
           chipButton(
               filters,
               filterLabels[i],
@@ -3480,42 +3613,75 @@ public class Main extends Activity {
           JSONObject r = filtered.get(idx);
           String type = r.optString("type");
           boolean isInc = "income".equals(type);
+          boolean isSettle = "settlement".equals(type);
+          boolean isTrans = "transfer".equals(type);
           String id = r.getString("id");
+
+          // Material Design 3 Semantic Color System (Style A: Clean Tonal Icon)
+          String typeIcon = isInc ? "↙" : (isSettle ? "↩" : (isTrans ? "⇄" : "↗"));
+          int typeFg =
+              isInc
+                  ? 0xff0f8a5f
+                  : (isSettle ? 0xffb85d00 : (isTrans ? 0xff3b5ccc : 0xffc63d32));
+          int typeBg =
+              isInc
+                  ? 0xffe5f7ef
+                  : (isSettle ? 0xfffff2df : (isTrans ? 0xffeceffe : 0xfffdeceb));
+          String amtSign = isInc ? "+" : ((!isSettle && !isTrans) ? "-" : "");
+
           LinearLayout c = card();
+          LinearLayout outer = new LinearLayout(this);
+          outer.setOrientation(LinearLayout.HORIZONTAL);
+          outer.setGravity(Gravity.TOP);
+
+          // Leading 38dp M3 Tonal Icon Container
+          TextView leadIcon = new TextView(this);
+          leadIcon.setText(typeIcon);
+          leadIcon.setTextSize(17);
+          leadIcon.setTextColor(typeFg);
+          leadIcon.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          leadIcon.setGravity(Gravity.CENTER);
+          style(leadIcon, typeBg, 14, 0);
+          LinearLayout.LayoutParams liLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+          liLp.setMargins(0, dp(2), dp(11), 0);
+          outer.addView(leadIcon, liLp);
+
+          LinearLayout rightCol = new LinearLayout(this);
+          rightCol.setOrientation(LinearLayout.VERTICAL);
+
           LinearLayout top = row();
           TextView desc = new TextView(this);
           desc.setText(r.optString("description"));
-          desc.setTextSize(15.5f);
+          desc.setTextSize(15);
           desc.setTextColor(0xff141d1a);
           desc.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          desc.setSingleLine();
+          desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
           top.addView(desc, new LinearLayout.LayoutParams(0, -2, 1));
           TextView amt = new TextView(this);
-          amt.setText((isInc ? "+" : "") + baht(cents(r.getString("amount"))));
-          amt.setTextSize(15.5f);
-          amt.setTextColor(
-              isInc
-                  ? 0xff0f8a5f
-                  : ("settlement".equals(type)
-                      ? 0xff006b5b
-                      : ("transfer".equals(type) ? 0xff6b7b75 : 0xff141d1a)));
+          amt.setText(amtSign + baht(cents(r.getString("amount"))));
+          amt.setTextSize(15);
+          amt.setTextColor(typeFg);
           amt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          amt.setPadding(dp(8), 0, 0, 0);
           top.addView(amt, -2, -2);
-          c.addView(top, -1, -2);
+          rightCol.addView(top, -1, -2);
+
           LinearLayout metaRow = row();
-          metaRow.setPadding(0, dp(5), 0, dp(2));
+          metaRow.setPadding(0, dp(4), 0, dp(2));
           String catName = r.optString("category");
           if (isInc)
             badge(
                 metaRow,
                 catName.isEmpty() ? t("รายรับ", "Income") : t("รายรับ • ", "Income • ") + catName,
-                0xffe6f5ee,
-                0xff0f8a5f);
-          else if ("settlement".equals(type))
-            badge(metaRow, t("คืนเงิน", "Settle"), 0xfffef1df, 0xffb25e09);
-          else if ("transfer".equals(type))
-            badge(metaRow, t("โอนเอง", "Transfer"), 0xffe8f1ed, 0xff46534e);
-          else if (!catName.isEmpty())
-            badge(metaRow, catName, 0xffe6f4ef, 0xff006b5b);
+                typeBg,
+                typeFg);
+          else if (isSettle)
+            badge(metaRow, t("คืนเงิน", "Settle"), typeBg, typeFg);
+          else if (isTrans)
+            badge(metaRow, t("โอนเอง", "Transfer"), typeBg, typeFg);
+          else
+            badge(metaRow, catName.isEmpty() ? t("รายจ่าย", "Expense") : catName, typeBg, typeFg);
           TextView subMeta = new TextView(this);
           subMeta.setText(
               isInc
@@ -3525,19 +3691,24 @@ public class Main extends Activity {
                       + r.optString("paid_by")
                       + t(" จ่าย • ", " paid • ")
                       + describe(r)));
-          subMeta.setTextSize(12.5f);
+          subMeta.setTextSize(12);
           subMeta.setTextColor(0xff55635d);
+          subMeta.setSingleLine();
+          subMeta.setEllipsize(android.text.TextUtils.TruncateAt.END);
           metaRow.addView(subMeta, new LinearLayout.LayoutParams(0, -2, 1));
-          c.addView(metaRow, -1, -2);
+          rightCol.addView(metaRow, -1, -2);
+
           muted(
-              c,
+              rightCol,
               r.optString("source")
                   + (r.optString("payment_method").isEmpty()
                       ? ""
                       : " • " + methodLabel(r.optString("payment_method")))
                   + (r.optString("bank").isEmpty() ? "" : " • " + bankLabel(r.optString("bank")))
                   + (r.optString("status").equals("void") ? t(" • ยกเลิก", " • Void") : ""),
-              12);
+              11.5f);
+          outer.addView(rightCol, new LinearLayout.LayoutParams(0, -2, 1));
+          c.addView(outer, -1, -2);
           if (p.getBoolean("conflict-" + id, false))
             pillButton(
                 c,
@@ -3587,7 +3758,7 @@ public class Main extends Activity {
         badge(
             grpHead,
             hubOn
-                ? t("เชื่อมต่อแล้ว ✨", "Connected ✨")
+                ? t("เชื่อมต่อแล้ว", "Connected")
                 : (groupMode ? t("เชื่อมชีตแล้ว", "Sheet linked") : t("โหมดส่วนตัว", "Local mode")),
             (hubOn || groupMode) ? 0xffe6f4ef : 0xffe8f1ed,
             (hubOn || groupMode) ? 0xff006b5b : 0xff55635d);
@@ -3703,7 +3874,7 @@ public class Main extends Activity {
           if (p.contains("sheet"))
             subtleButton(
                 shRow1,
-                t("เปิด Google Sheets", "Open Sheets"),
+                t("เปิดชีต", "Open Sheet"),
                 () ->
                     startActivity(
                         new Intent(
@@ -3730,19 +3901,16 @@ public class Main extends Activity {
         }
         subtleButton(
             shRow2,
-            hubOn ? t("ตั้งค่าการเชื่อมต่อ", "Connection settings") : t("เชื่อม Google Sheets", "Connect Sheets"),
+            hubOn ? t("ตั้งค่าเชื่อมต่อ", "Connection") : t("เชื่อมชีต", "Connect Sheets"),
             this::setupHubWizard);
         grpCard.addView(shRow2, -1, -2);
+
+        LinearLayout shRow3 = row();
+        subtleButton(shRow3, t("สำรองข้อมูล", "Export backup"), this::exportBackupDialog);
         if (groupMode && p.getBoolean("owner", false)) {
-          subtleButton(
-              grpCard,
-              t("🛠 กู้ชีตใหม่จากข้อมูลในเครื่อง", "🛠 Recover sheet from device"),
-              this::recoverSheetDialog);
+          subtleButton(shRow3, t("กู้ชีตใหม่", "Recover sheet"), this::recoverSheetDialog);
         }
-        subtleButton(
-            grpCard,
-            t("📤 ส่งออกไฟล์สำรอง (CSV / JSON)", "📤 Export backup (CSV / JSON)"),
-            this::exportBackupDialog);
+        grpCard.addView(shRow3, -1, -2);
 
         if (groupMode) {
           try {
@@ -3755,7 +3923,7 @@ public class Main extends Activity {
                 if (aId.isEmpty()) continue;
                 subtleButton(
                     grpCard,
-                    "📄 " + aName,
+                    aName,
                     () ->
                         startActivity(
                             new Intent(
@@ -3938,8 +4106,8 @@ public class Main extends Activity {
         muted(
             pdfCard,
             t(
-                "จำรหัสเปิดไฟล์ PDF บัตร KBank, KTC, ttb, Krungsri แบบเข้ารหัสในเครื่อง (Android KeyStore)",
-                "Remembers KBank, KTC, ttb, Krungsri PDF passwords encrypted on-device (Android KeyStore)"),
+                "จำรหัสเปิดไฟล์ PDF บิลบัตรเครดิตแบบเข้ารหัสในเครื่อง (Android KeyStore)",
+                "Remembers credit card PDF passwords encrypted on-device (Android KeyStore)"),
             12);
         for (PdfVault.SavedPassword sp : savedPwds) {
           LinearLayout pRow = row();
@@ -3984,9 +4152,9 @@ public class Main extends Activity {
         LinearLayout langRow = row();
         LinearLayout langLeft = new LinearLayout(this);
         langLeft.setOrientation(LinearLayout.VERTICAL);
-        TextView langTitle = line(langLeft, t("ภาษา (Language)", "Language"), 14.5f);
+        TextView langTitle = line(langLeft, t("ภาษา", "Language"), 14.5f);
         langTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        TextView langSub = line(langLeft, t("ไทย / English", "Thai / English"), 12);
+        TextView langSub = line(langLeft, t("เปลี่ยนภาษาแอป", "App display language"), 12);
         langSub.setTextColor(0xff55635d);
         langRow.addView(langLeft, new LinearLayout.LayoutParams(0, -2, 1));
         chipButton(
