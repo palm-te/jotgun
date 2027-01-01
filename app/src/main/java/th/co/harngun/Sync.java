@@ -495,6 +495,22 @@ class Sync {
     else p.edit().putBoolean("incomeCategoryApi", false).apply();
   }
 
+  static String errorMessage(JSONObject res, String fallback) {
+    if (res == null) return fallback;
+    String code = res.optString("code", "");
+    if ("LOCK_TIMEOUT".equals(code))
+      return I18n.t(
+          "ระบบกำลังซิงก์ค้างอยู่ ลองใหม่ใน 1 นาที",
+          "Sync is busy. Please try again in 1 minute.");
+    if ("SHEET_UNAVAILABLE".equals(code))
+      return I18n.t(
+          "เปิดไฟล์ Google Sheets ไม่สำเร็จ • ลองใช้ปุ่มกู้ชีตในตั้งค่า",
+          "Google Sheets unavailable • Try Recover Sheet in Settings");
+    if ("UPDATE_REQUIRED".equals(code))
+      return I18n.t("กรุณาอัปเดตแอป จดกัน รุ่นล่าสุด", "Please update JotGun to the latest version");
+    return fallback;
+  }
+
   static String run(SharedPreferences p) throws Exception {
     String url = p.getString("url", ""),
         token = secret(p.getString("key", ""), false),
@@ -502,9 +518,11 @@ class Sync {
         hubGroup = p.getString("hubGroup", "");
     JSONObject q = call(url, token, member, withGroup(p, new JSONObject().put("action", "list")));
     if (!q.optBoolean("ok"))
-      return I18n.t(
-          "ตรวจสิทธิ์ Google Sheets หรือขอลิงก์ใหม่จากเจ้าของ",
-          "Check Google Sheets access or request a new link from the owner");
+      return errorMessage(
+          q,
+          I18n.t(
+              "ตรวจสิทธิ์ Google Sheets หรือขอลิงก์ใหม่จากเจ้าของ",
+              "Check Google Sheets access or request a new link from the owner"));
     String id = q.getString("id");
     String remoteGroup = q.optString("group", "");
     if (hubGroup.isEmpty() && remoteGroup.isEmpty() && !id.equals(p.getString("sheet", id)))

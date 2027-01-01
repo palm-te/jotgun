@@ -1204,6 +1204,105 @@ public class Main extends Activity {
     if (code != RESULT_OK || i == null || i.getData() == null) return;
     if (r == 1) scan(i.getData());
     else if (r == 3) importPdf(i.getData());
+    else if (r == 4) writeBackupFile(i.getData(), false);
+    else if (r == 5) writeBackupFile(i.getData(), true);
+  }
+
+  private static String csvCell(String s) {
+    String v = s == null ? "" : s;
+    if (v.contains(",") || v.contains("\"") || v.contains("\n") || v.contains("\r"))
+      return "\"" + v.replace("\"", "\"\"") + "\"";
+    return v;
+  }
+
+  void exportBackupDialog() {
+    String gName = Groups.active(this).name;
+    String safeName = gName.replaceAll("[^\\p{L}\\p{N}_-]+", "_");
+    if (safeName.isEmpty()) safeName = "JotGun";
+    String today = LocalDate.now().toString();
+    String[] opts = {
+      t("📊 ส่งออกเป็น CSV (เปิดใน Excel / Google Sheets)", "📊 Export as CSV (Excel / Google Sheets)"),
+      t("📦 ส่งออกเป็น JSON (ข้อมูลสำรองครบถ้วน)", "📦 Export as JSON (Full backup snapshot)")
+    };
+    String finalSafe = safeName;
+    new AlertDialog.Builder(this)
+        .setTitle(t("📤 ส่งออกไฟล์สำรอง • ", "📤 Export backup • ") + gName)
+        .setItems(
+            opts,
+            (d, which) -> {
+              boolean asJson = which == 1;
+              Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+              intent.addCategory(Intent.CATEGORY_OPENABLE);
+              intent.setType(asJson ? "application/json" : "text/csv");
+              intent.putExtra(
+                  Intent.EXTRA_TITLE,
+                  "JotGun-" + finalSafe + "-" + today + (asJson ? ".json" : ".csv"));
+              startActivityForResult(intent, asJson ? 5 : 4);
+            })
+        .setNegativeButton(t("ยกเลิก", "Cancel"), null)
+        .show();
+  }
+
+  void writeBackupFile(Uri uri, boolean asJson) {
+    try {
+      Map<String, JSONObject> all = new LinkedHashMap<>();
+      JSONArray cache = new JSONArray(p.getString("cache", "[]"));
+      for (int i = 0; i < cache.length(); i++) {
+        JSONObject r = cache.getJSONObject(i);
+        String rid = r.optString("id");
+        if (!rid.isEmpty()) all.put(rid, r);
+      }
+      for (String k : p.getAll().keySet()) {
+        if (k.startsWith("out-")) {
+          JSONObject r = new JSONObject(p.getString(k, ""));
+          String rid = r.optString("id");
+          if (!rid.isEmpty()) all.put(rid, r);
+        }
+      }
+      List<JSONObject> rows = new ArrayList<>(all.values());
+      rows.sort((a, b) -> b.optString("date").compareTo(a.optString("date")));
+
+      byte[] payload;
+      if (asJson) {
+        JSONObject snap = new JSONObject();
+        snap.put("app", "JotGun");
+        snap.put("exported_at", Instant.now().toString());
+        snap.put("group", Groups.active(this).name);
+        snap.put("members", new JSONArray(Arrays.asList(names())));
+        snap.put("categories", new JSONArray(categories()));
+        snap.put("income_categories", new JSONArray(incomeCategories()));
+        JSONArray recArr = new JSONArray();
+        for (JSONObject r : rows) recArr.put(r);
+        snap.put("records", recArr);
+        payload = snap.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      } else {
+        String[] cols = {
+          "id", "date", "type", "description", "amount", "paid_by", "split",
+          "category", "note", "status", "updated_at", "payment_method", "bank", "source"
+        };
+        StringBuilder sb = new StringBuilder();
+        sb.append('\uFEFF'); // UTF-8 BOM for Thai compatibility in Excel
+        sb.append(String.join(",", cols)).append("\r\n");
+        for (JSONObject r : rows) {
+          for (int c = 0; c < cols.length; c++) {
+            if (c > 0) sb.append(',');
+            sb.append(csvCell(r.optString(cols[c], "")));
+          }
+          sb.append("\r\n");
+        }
+        payload = sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      }
+      try (OutputStream out = getContentResolver().openOutputStream(uri)) {
+        if (out == null) throw new IOException("Cannot open output stream");
+        out.write(payload);
+      }
+      toast(
+          t(
+              "✓ ส่งออก " + rows.size() + " รายการเรียบร้อย (" + (asJson ? "JSON" : "CSV") + ")",
+              "✓ Exported " + rows.size() + " records (" + (asJson ? "JSON" : "CSV") + ")"));
+    } catch (Exception ex) {
+      toast(t("ส่งออกไฟล์สำรองไม่สำเร็จ", "Failed to export backup"));
+    }
   }
 
   String baht(long n) {
@@ -3640,6 +3739,10 @@ public class Main extends Activity {
               t("🛠 กู้ชีตใหม่จากข้อมูลในเครื่อง", "🛠 Recover sheet from device"),
               this::recoverSheetDialog);
         }
+        subtleButton(
+            grpCard,
+            t("📤 ส่งออกไฟล์สำรอง (CSV / JSON)", "📤 Export backup (CSV / JSON)"),
+            this::exportBackupDialog);
 
         if (groupMode) {
           try {

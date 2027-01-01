@@ -36,6 +36,10 @@ Project context and guardrails for AI agents working on `palm-te/jotgun` (from D
    - Never commit decrypted `.keystore`/`.jks` files or the recovery password.
    - Expected APK signing certificate SHA-256 (required to update over existing installs):
      `0ff346bddbe024b93c49197c4396f619965e7c24f922fc35e8c5b7723261ca25`.
+6. **Pure-data Google Sheets, formula budget & lock hygiene (`backend/Code.gs`):**
+   - Treat `Transactions` as a pure-data table; never generate or rewrite heavy per-row formulas across 5,000-row sheets (`Calc` tab is deprecated for 5,000-row Hub sheets — writing 55,000 nested formulas crashes Google Sheets with HTTP 503).
+   - Never hold `LockService.getScriptLock()` during read-only actions (`list`, `folders`, `hubGroups`) or `recoverSheet` so a slow/unavailable sheet cannot block other groups or recovery.
+   - Always return a structured `code` (`AUTH_FAILED`, `LOCK_TIMEOUT`, `SHEET_UNAVAILABLE`, `UPDATE_REQUIRED`, `VALIDATION_ERROR`) in `doPost` error responses and log full stacks via `console.error`.
 
 ## Tests & CI/CD (GitHub-First Workflow)
 
