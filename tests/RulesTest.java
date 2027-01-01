@@ -570,6 +570,32 @@ public class RulesTest {
     // Personal sum exceeding total must return null
     eq(true, Group.splitByItemsAndShared(50000L, new long[] {30000L, 30000L}, true) == null);
 
+    // Personal income (Type A): tracks per-member income without affecting costs or settlement transfers
+    Group ig = new Group(users);
+    eq(true, ig.record(50000L, "ปาล์ม", "ปาล์ม,เมย์", "expense"));
+    long[] netBeforeInc = ig.net.clone();
+    long[] costBeforeInc = ig.costs.clone();
+    eq(false, ig.record(4200000L, "ปาล์ม", "ปาล์ม", "income"));
+    eq(false, ig.record(3000000L, "เมย์", "เมย์", "income"));
+    eq(4200000L, ig.incomes[0]);
+    eq(3000000L, ig.incomes[1]);
+    eq(true, java.util.Arrays.equals(netBeforeInc, ig.net));
+    eq(true, java.util.Arrays.equals(costBeforeInc, ig.costs));
+    eq(4200000L, Group.incomeOf(4200000L, "ปาล์ม", ""));
+    eq(4200000L, Group.incomeOf(4200000L, "ปาล์ม", "ปาล์ม"));
+    eq(0L, Group.incomeOf(4200000L, "ปาล์ม", "เมย์"));
+    // Income must reject split != paid_by or custom '=' syntax
+    try {
+      ig.record(100000L, "ปาล์ม", "เมย์", "income");
+      throw new AssertionError("mismatched income recipient accepted");
+    } catch (IllegalArgumentException expected) {
+    }
+    try {
+      ig.record(100000L, "ปาล์ม", "ปาล์ม=1000.00", "income");
+      throw new AssertionError("custom split income accepted");
+    } catch (IllegalArgumentException expected) {
+    }
+
     System.out.println(count + " passed");
   }
 }

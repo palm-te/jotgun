@@ -1,6 +1,6 @@
 // Standalone or Personal Hub Apps Script, owner-only script project.
 const keys='id date type description amount paid_by split category note status updated_at payment_method bank source'.split(' ');
-const choices={type:['expense','settlement','transfer'],status:['active','void'],payment_method:['เงินสด','โอนเงิน','บัตรเครดิต','บัตรเดบิต','กระเป๋าเงินดิจิทัล','อื่น ๆ'],bank:['KBank','SCB','KTB','BBL','BAY','ttb','GSB','BAAC','UOB','CIMB Thai','KKP','อื่น ๆ'],source:['Slip','App','Sheet']};
+const choices={type:['expense','income','settlement','transfer'],status:['active','void'],payment_method:['เงินสด','โอนเงิน','บัตรเครดิต','บัตรเดบิต','กระเป๋าเงินดิจิทัล','อื่น ๆ'],bank:['KBank','SCB','KTB','BBL','BAY','ttb','GSB','BAAC','UOB','CIMB Thai','KKP','อื่น ๆ'],source:['Slip','App','Sheet']};
 const MAX_ROWS=5000;
 function check(v,msg){if(!v)throw Error(msg)}
 function locked(fn){
@@ -67,6 +67,9 @@ function normalize(obj,names){
  if(r.type==='transfer'){
   check(!parsed.isCustom&&r.split===r.paid_by,'Transfer ต้องเป็นบัญชีของสมาชิกคนเดียวกัน');
  }
+ if(r.type==='income'){
+  check(!parsed.isCustom&&r.split===r.paid_by,'รายรับต้องระบุผู้รับคนเดียวกัน');
+ }
  if(r.type==='settlement'){
   check(!parsed.isCustom&&parsed.entries.length===1&&r.paid_by!==r.split,'ผู้รับเงินคืน');
  }
@@ -100,7 +103,7 @@ function save(t,data,obj,base,maxRows=MAX_ROWS,memberList=null){
  if(old&&old.version===r.version)return {ok:true};
  if(old&&old.version!==base)return {error:'รายการถูกแก้ในชีต',conflict:true};
  check(old||['Slip','App'].includes(r.source),'source');
- if(r.split.includes('=')){
+ if(r.split.includes('=')||r.type==='income'){
   const ss=t.getParent();
   ensureCustomSplitSheet(props(),t,ss,memberList||data.names.map(name=>({name})),maxRows);
  }
@@ -115,7 +118,7 @@ function save(t,data,obj,base,maxRows=MAX_ROWS,memberList=null){
 function computeTransfers(list,names){
  const net=names.map(()=>0);
  for(const r of list){
-  if(r.status==='void'||r.type==='transfer')continue;
+  if(r.status==='void'||r.type==='transfer'||r.type==='income')continue;
   const cents=Math.round(Number(r.amount)*100);
   if(!(cents>0))continue;
   const p=names.indexOf(r.paid_by);
@@ -387,6 +390,9 @@ function rolloverGroup(p,g,q){
  const oldCatKey='CATEGORIES_'+g.sheetId,newCatKey='CATEGORIES_'+newSs.getId();
  const oldCats=p.getProperty(oldCatKey);
  if(oldCats)p.setProperty(newCatKey,oldCats);
+ const oldIncCatKey='INCOME_CATEGORIES_'+g.sheetId,newIncCatKey='INCOME_CATEGORIES_'+newSs.getId();
+ const oldIncCats=p.getProperty(oldIncCatKey);
+ if(oldIncCats)p.setProperty(newIncCatKey,oldIncCats);
  const gs=hubGroups();
  const target=gs.find(x=>x.id===g.id);
  target.archives=target.archives||[];
@@ -487,13 +493,16 @@ function handle(q){
  const t=groupObj?sheetById(groupObj.sheetId):sheet(),ss=t.getParent(),id=ss.getId(),owner=user===list[0];
  if(!owner)check(ss.getEditors().some(x=>x.getEmail().toLowerCase()===user.email),'ไม่มีสิทธิ์แก้ไข');
  const categoryKey='CATEGORIES_'+id;
+ const incomeCategoryKey='INCOME_CATEGORIES_'+id;
  const maxRows=groupObj?MAX_ROWS:Number(p.getProperty('LEGACY_MAX_ROWS')||500);
  if(q.action==='list'){
   const data=read(t,list.map(x=>x.name));
-  return {ok:true,id,owner,group:groupObj?groupObj.id:'',groupName:groupObj?groupObj.name:'',archives:groupObj?(groupObj.archives||[]):[],maxRows,rowCount:data.list.length,categories:JSON.parse(p.getProperty(categoryKey)||'[]'),member:user.name,names:data.names,records:q.supportsTransfer?data.list:data.list.filter(r=>r.type!=='transfer'),bad:data.bad}
+  const recs=data.list.filter(r=>(q.supportsTransfer||r.type!=='transfer')&&(q.supportsIncome||r.type!=='income'));
+  return {ok:true,id,owner,group:groupObj?groupObj.id:'',groupName:groupObj?groupObj.name:'',archives:groupObj?(groupObj.archives||[]):[],maxRows,rowCount:data.list.length,categories:JSON.parse(p.getProperty(categoryKey)||'[]'),incomeCategories:JSON.parse(p.getProperty(incomeCategoryKey)||'[]'),member:user.name,names:data.names,records:recs,bad:data.bad}
  }
  check(q.id===id,'ตรวจไฟล์ปลายทาง');
  if(q.action==='categories')return saveCategories(p,categoryKey,q);
+ if(q.action==='incomeCategories')return saveCategories(p,incomeCategoryKey,q);
  if(q.action==='save')return save(t,read(t,list.map(x=>x.name)),q.record,q.base,maxRows,list);
  check(owner,'เฉพาะเจ้าของ');
  if(q.action==='migrateLegacy')return migrateLegacyToHubImpl(p,q);
@@ -579,31 +588,38 @@ function calcStatusFormula(r){
  const splitCheck='IF(ISNUMBER(FIND("=",M'+r+')),AND(Transactions!C'+r+'="expense",'+customCount+','+customSum+'),AND('+eqCount+',OR(Transactions!C'+r+'="expense",AND(Transactions!C'+r+'="settlement",N'+r+'=1,Transactions!F'+r+'<>M'+r+'))))';
  const dateOk='IFERROR(TEXT(DATE(LEFT(Transactions!B'+r+',4),MID(Transactions!B'+r+',6,2),RIGHT(Transactions!B'+r+',2)),"yyyy-mm-dd")=Transactions!B'+r+',FALSE)';
  const baseChecks='AND(OR(Transactions!J'+r+'="",Transactions!J'+r+'="active"),Transactions!D'+r+'<>"",ISNUMBER(Transactions!E'+r+'),Transactions!E'+r+'>0,ROUND(Transactions!E'+r+',2)=Transactions!E'+r+',Transactions!F'+r+'<>"",COUNTIF(Members!A2:A6,Transactions!F'+r+')=1,N'+r+'>0,'+dateOk+')';
- const transferOk='AND('+baseChecks+',NOT(ISNUMBER(FIND("=",M'+r+'))),Transactions!F'+r+'=Transactions!G'+r+')';
- return '=IF(OR(COUNTA(Transactions!B'+r+':J'+r+')=0,Transactions!J'+r+'="void"),"",IF(Transactions!C'+r+'="transfer",IF('+transferOk+',"OK","ตรวจสอบ"),IF(AND('+baseChecks+','+splitCheck+'),"OK","ตรวจสอบ")))';
+ const ownOk='AND('+baseChecks+',NOT(ISNUMBER(FIND("=",M'+r+'))),Transactions!F'+r+'=Transactions!G'+r+')';
+ return '=IF(OR(COUNTA(Transactions!B'+r+':J'+r+')=0,Transactions!J'+r+'="void"),"",IF(OR(Transactions!C'+r+'="transfer",Transactions!C'+r+'="income"),IF('+ownOk+',"OK","ตรวจสอบ"),IF(AND('+baseChecks+','+splitCheck+'),"OK","ตรวจสอบ")))';
+}
+function calcNetFormula(memCell,shareCol,r){
+ return '=IF(OR(Transactions!C'+r+'="transfer",Transactions!C'+r+'="income"),0,IF(A'+r+'="OK",ROUND(IF(Transactions!F'+r+'='+memCell+',Transactions!E'+r+',0)-'+shareCol+r+'-IF(AND(Transactions!C'+r+'="settlement",M'+r+'='+memCell+'),Transactions!E'+r+',0),2),0))';
 }
 
-// Automatically upgrades column G validation and (if present) Legacy Calc formulas to support custom splits once per sheet.
+// Automatically upgrades column C/G validations and (if present) Legacy Calc formulas to support custom splits and income once per sheet.
 function ensureCustomSplitSheet(p,t,ss,list,maxRows=MAX_ROWS){
  if(!ss||!t)return;
  const sid=ss.getId();
- const flagKey='CUSTOM_SPLIT_CALC_'+sid;
+ const flagKey='SHEET_CALC_V2_'+sid;
  if(p.getProperty(flagKey)==='1')return;
  if(list&&list.length)showMembers(ss,list,maxRows);
  const calc=ss.getSheetByName('Calc');
  if(calc&&calc.getMaxRows()>=2){
   const endRow=Math.min(calc.getMaxRows(),maxRows+1);
-  const aRows=[],cgRows=[];
+  const aRows=[],cgRows=[],hlRows=[];
   const mems=['Members!A2','Members!A3','Members!A4','Members!A5','Members!A6'];
+  const shareCols=['C','D','E','F','G'];
   for(let r=2;r<=endRow;r++){
    aRows.push([calcStatusFormula(r)]);
    cgRows.push(mems.map(m=>calcShareFormula(m,r)));
+   hlRows.push(mems.map((m,i)=>calcNetFormula(m,shareCols[i],r)));
   }
   if(aRows.length){
    calc.getRange(2,1,aRows.length,1).setFormulas(aRows);
    calc.getRange(2,3,cgRows.length,5).setFormulas(cgRows);
+   calc.getRange(2,8,hlRows.length,5).setFormulas(hlRows);
   }
  }
+ p.setProperty('CUSTOM_SPLIT_CALC_'+sid,'1');
  p.setProperty(flagKey,'1');
 }
 
@@ -611,6 +627,7 @@ function upgradeCustomSplit(){
  locked(()=>{
   const p=props(),t=sheet(),ss=t.getParent();
   p.deleteProperty('CUSTOM_SPLIT_CALC_'+ss.getId());
+  p.deleteProperty('SHEET_CALC_V2_'+ss.getId());
   ensureCustomSplitSheet(p,t,ss,members(),MAX_ROWS);
  })
 }

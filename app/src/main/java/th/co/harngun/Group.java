@@ -189,7 +189,7 @@ final class Group {
     names = Arrays.asList(values);
   }
 
-  final long[] costs = new long[5], net = new long[5];
+  final long[] costs = new long[5], net = new long[5], incomes = new long[5];
 
   // Only expenses contribute to spending totals.
   boolean record(long amount, String payer, String split, String kind) {
@@ -197,6 +197,11 @@ final class Group {
       case "transfer":
         if (isCustomSplit(split) || !payer.equals(split) || !names.contains(payer))
           throw new IllegalArgumentException();
+        return false;
+      case "income":
+        if (amount <= 0 || isCustomSplit(split) || !payer.equals(split) || !names.contains(payer))
+          throw new IllegalArgumentException();
+        incomes[names.indexOf(payer)] += amount;
         return false;
       case "settlement":
         add(amount, payer, split, true);
@@ -237,6 +242,13 @@ final class Group {
     if (shares == null) return 0;
     Long part = shares.get(member);
     return part == null ? 0 : part;
+  }
+
+  // Exact income for one member (or full amount when member is null/empty).
+  static long incomeOf(long amount, String paidBy, String member) {
+    if (amount <= 0 || paidBy == null || paidBy.isEmpty()) return 0;
+    if (member == null || member.isEmpty()) return amount;
+    return paidBy.equals(member) ? amount : 0;
   }
 
   List<long[]> transfers() {
