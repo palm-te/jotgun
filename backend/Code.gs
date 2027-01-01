@@ -602,7 +602,11 @@ function handle(q){
 }
 function doPost(e){
  let out;
- try{const q=JSON.parse(e.postData.contents);out=locked(()=>handle(q))}
+ try{
+  const q=JSON.parse(e.postData.contents);
+  const bypassLock=q.action==='recoverSheet'||(q.action==='saveBatch'&&q.recover===true);
+  out=bypassLock?handle(q):locked(()=>handle(q));
+ }
  catch(err){console.error('doPost failed:',err&&err.stack?err.stack:err);out={error:'ตรวจสิทธิ์ ชื่อสมาชิก หรือข้อมูลในชีต'}}
  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON)
 }
