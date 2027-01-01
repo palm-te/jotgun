@@ -565,7 +565,7 @@ function handle(q){
 function doPost(e){
  let out;
  try{const q=JSON.parse(e.postData.contents);out=locked(()=>handle(q))}
- catch(err){out={error:'ตรวจสิทธิ์ ชื่อสมาชิก หรือข้อมูลในชีต'}}
+ catch(err){console.error('doPost failed:',err&&err.stack?err.stack:err);out={error:'ตรวจสิทธิ์ ชื่อสมาชิก หรือข้อมูลในชีต'}}
  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON)
 }
 function doGet(e){
@@ -639,7 +639,9 @@ function calcNetFormula(memCell,shareCol,r){
  return '=IF(OR(Transactions!C'+r+'="transfer",Transactions!C'+r+'="income"),0,IF(A'+r+'="OK",ROUND(IF(Transactions!F'+r+'='+memCell+',Transactions!E'+r+',0)-'+shareCol+r+'-IF(AND(Transactions!C'+r+'="settlement",M'+r+'='+memCell+'),Transactions!E'+r+',0),2),0))';
 }
 
-// Automatically upgrades column C/G validations and (if present) Legacy Calc formulas to support custom splits and income once per sheet.
+// Automatically upgrades column C/G validations and (for <=500-row Legacy sheets only) Calc formulas once per sheet.
+// Never writes 5,000 rows of heavy Calc formulas, which can overload Google Sheets calculation and trigger HTTP 503.
+const MAX_CALC_FORMULA_ROWS=500;
 function ensureCustomSplitSheet(p,t,ss,list,maxRows=MAX_ROWS){
  if(!ss||!t)return;
  const sid=ss.getId();
@@ -647,7 +649,7 @@ function ensureCustomSplitSheet(p,t,ss,list,maxRows=MAX_ROWS){
  if(p.getProperty(flagKey)==='1')return;
  if(list&&list.length)showMembers(ss,list,maxRows);
  const calc=ss.getSheetByName('Calc');
- if(calc&&calc.getMaxRows()>=2){
+ if(calc&&calc.getMaxRows()>=2&&calc.getMaxRows()<=MAX_CALC_FORMULA_ROWS+1){
   const endRow=Math.min(calc.getMaxRows(),maxRows+1);
   const aRows=[],cgRows=[],hlRows=[];
   const mems=['Members!A2','Members!A3','Members!A4','Members!A5','Members!A6'];
@@ -685,7 +687,7 @@ function expandSheetTo5000(p,t,ss,list,force){
  if(calc&&calc.getMaxRows()>=501){
   if(calc.getMaxRows()<endRow)calc.insertRowsAfter(calc.getMaxRows(),endRow-calc.getMaxRows());
   const base=calc.getRange('A501:N501').getFormulas()[0];
-  if(base.some(Boolean)){
+  if(base.some(Boolean)&&!String(base[0]||'').includes('FIND("=",M')){
    const rows=[];
    for(let r=502;r<=endRow;r++)rows.push(base.map(f=>f?f.replace(/([A-Z])501\b/g,'$1'+r):''));
    calc.getRange(502,1,rows.length,14).setFormulas(rows);

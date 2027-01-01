@@ -461,6 +461,32 @@ const afterBatchList2=ctx.handle({schema:4,action:'list',group:migGid,token:migR
 assert.equal(afterBatchList2.records.find(r=>r.id==='batch-cc-0002').amount,'180.00');
 console.log('saveBatch bulk append, update, idempotent retry, and conflict isolation passed');
 
+// 5,000-row sheet must NOT rewrite Calc formulas (prevents Google Sheets 503 backendError) while still setting flag & validations
+let bigCalcWrites=0,bigDvWrites=0;
+const bigCalcSheet={getMaxRows:()=>5001,getRange:()=>({setFormulas:()=>{bigCalcWrites++}})};
+const bigTxRows=[];
+const bigBook={
+ getId:()=>'big-5000-ss',
+ getSheetByName:n=>n==='Transactions'?bigTx:n==='Calc'?bigCalcSheet:n==='Members'?{getRange:()=>({setValues(){}})}:null
+};
+const bigTx={
+ getLastRow:()=>bigTxRows.length+1,
+ getMaxRows:()=>5001,
+ getParent:()=>bigBook,
+ getRange:(r,c)=>({
+  getValues:()=>bigTxRows.map(x=>x.slice()),
+  setValues:([v])=>{bigTxRows[r-2]=v},
+  setValue:v=>{bigTxRows[r-2][c-1]=v},
+  setDataValidation:()=>{bigDvWrites++}
+ })
+};
+assert.ok(ctx2.save(bigTx,ctx2.read(bigTx,csAutoNames),{id:'big-inc-0001',date:'2027-01-01',type:'income',description:'เงินเดือน',amount:'50000.00',paid_by:'ปาล์ม',split:'ปาล์ม',category:'เงินเดือน',note:'',status:'active',payment_method:'โอนเงิน',bank:'KBank',source:'App'},'',5000).ok);
+assert.equal(bigCalcWrites,0);
+assert.ok(bigDvWrites>0);
+assert.equal(storage2['SHEET_CALC_V2_big-5000-ss'],'1');
+console.log('5,000-row Calc overload protection passed');
+
+
 
 
 
