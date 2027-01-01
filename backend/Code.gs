@@ -113,12 +113,13 @@ function save(t,data,obj,base,maxRows=MAX_ROWS,memberList=null){
  const values=keys.map(k=>k==='amount'?Number(r[k]):/^[=+@'-]/.test(r[k])?"'"+r[k]:r[k]);
  t.getRange(line,1,1,14).setValues([values]);return {ok:true}
 }
-function saveBatch(t,data,items,maxRows=MAX_ROWS,memberList=null){
+function saveBatch(t,data,items,maxRows=MAX_ROWS,memberList=null,allowSheetSource=false){
  check(Array.isArray(items)&&items.length>0&&items.length<=100,'จำนวนรายการไม่ถูกต้อง');
  const saved=[],conflicts=[],failed=[],updates=[],appends=[];
  const startAppendRow=t.getLastRow()+1;
  let nextRow=startAppendRow,needsCalcV2=false;
  const nowIso=new Date().toISOString();
+ const allowedSources=allowSheetSource?['Slip','App','Sheet']:['Slip','App'];
  for(const entry of items){
   const obj=entry&&entry.record?entry.record:entry;
   const base=entry&&entry.record?String(entry.base||''):String((obj&&obj.version)||'');
@@ -130,7 +131,7 @@ function saveBatch(t,data,items,maxRows=MAX_ROWS,memberList=null){
    r=normalize({...obj,source:old?old.source:obj.source},data.names);
    if(old&&old.version===r.version){saved.push(r.id);continue}
    if(old&&old.version!==base){conflicts.push(r.id);continue}
-   check(old||['Slip','App'].includes(r.source),'source');
+   check(old||allowedSources.includes(r.source),'source');
   }catch(err){failed.push(obj.id);continue}
   if(r.split.includes('=')||r.type==='income')needsCalcV2=true;
   r.updated_at=nowIso;
@@ -506,6 +507,37 @@ function renameGroup(p,g,q){
  }
  return {ok:true,groupName:gName,renamedSheet}
 }
+function recoverGroupSheet(p,g,list,q){
+ const oldSheetId=g?g.sheetId:(p.getProperty('SPREADSHEET_ID')||'');
+ const fallbackName=g?g.name:'JotGun';
+ const nextName=(String((q&&q.newName)||'').trim()||fallbackName).slice(0,60);
+ const folderId=(g&&g.folderId)||'root';
+ const newSs=buildGroupSheet(nextName,folderId,list);
+ const newId=newSs.getId();
+ if(oldSheetId){
+  const oldCats=p.getProperty('CATEGORIES_'+oldSheetId);
+  if(oldCats)p.setProperty('CATEGORIES_'+newId,oldCats);
+  const oldIncCats=p.getProperty('INCOME_CATEGORIES_'+oldSheetId);
+  if(oldIncCats)p.setProperty('INCOME_CATEGORIES_'+newId,oldIncCats);
+ }
+ p.setProperty('CUSTOM_SPLIT_CALC_'+newId,'1');
+ p.setProperty('SHEET_CALC_V2_'+newId,'1');
+ const today=Utilities.formatDate(new Date(),newSs.getSpreadsheetTimeZone(),'yyyy-MM-dd');
+ if(g){
+  const gs=hubGroups();
+  const target=gs.find(x=>x.id===g.id);
+  check(target,'ไม่พบกลุ่ม');
+  target.archives=target.archives||[];
+  if(oldSheetId)target.archives.unshift({name:(target.name||nextName)+' (backup '+today+')',sheetId:oldSheetId,closedAt:today});
+  target.sheetId=newId;
+  target.name=nextName;
+  saveHubGroups(gs);
+  return {ok:true,sheetId:newId,groupName:nextName,archives:target.archives}
+ }
+ p.setProperty('SPREADSHEET_ID',newId);
+ p.setProperty('LEGACY_MAX_ROWS',String(MAX_ROWS));
+ return {ok:true,sheetId:newId,groupName:nextName,archives:[]}
+}
 function handle(q){
  check(q.schema===4,'อัปเดตแอป');
  const p=props();
@@ -533,7 +565,13 @@ function handle(q){
  const isMigratedLegacy=!!(groupObj&&p.getProperty('LEGACY_HUB_GROUP')===groupObj.id);
  const user=list.find(x=>q.token&&(p.getProperty(sessionPrefix+x.email)===q.token||(isMigratedLegacy&&p.getProperty('SESSION_'+x.email)===q.token)));
  check(user,'ตรวจสิทธิ์');
- const t=groupObj?sheetById(groupObj.sheetId):sheet(),ss=t.getParent(),id=ss.getId(),owner=user===list[0];
+ const owner=user===list[0];
+ // recoverSheet MUST run before sheetById() so it can replace an unreadable/503 sheet.
+ if(q.action==='recoverSheet'){
+  check(owner,'เฉพาะเจ้าของ');
+  return recoverGroupSheet(p,groupObj,list,q);
+ }
+ const t=groupObj?sheetById(groupObj.sheetId):sheet(),ss=t.getParent(),id=ss.getId();
  if(!owner)check(ss.getEditors().some(x=>x.getEmail().toLowerCase()===user.email),'ไม่มีสิทธิ์แก้ไข');
  const categoryKey='CATEGORIES_'+id;
  const incomeCategoryKey='INCOME_CATEGORIES_'+id;
@@ -547,7 +585,7 @@ function handle(q){
  if(q.action==='categories')return saveCategories(p,categoryKey,q);
  if(q.action==='incomeCategories')return saveCategories(p,incomeCategoryKey,q);
  if(q.action==='save')return save(t,read(t,list.map(x=>x.name)),q.record,q.base,maxRows,list);
- if(q.action==='saveBatch')return saveBatch(t,read(t,list.map(x=>x.name)),q.records,maxRows,list);
+ if(q.action==='saveBatch')return saveBatch(t,read(t,list.map(x=>x.name)),q.records,maxRows,list,owner&&q.recover===true);
  check(owner,'เฉพาะเจ้าของ');
  if(q.action==='migrateLegacy')return migrateLegacyToHubImpl(p,q);
  if(q.action==='invite')return invite(ss,list,q,groupObj);

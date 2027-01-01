@@ -337,6 +337,83 @@ class Sync {
         + run(p);
   }
 
+  static String recoverSheet(SharedPreferences p, String newName) throws Exception {
+    String url = p.getString("url", ""),
+        token = secret(p.getString("key", ""), false),
+        member = p.getString("member", "");
+    JSONObject res =
+        call(
+            url,
+            token,
+            member,
+            withGroup(
+                p,
+                new JSONObject()
+                    .put("action", "recoverSheet")
+                    .put("newName", newName == null ? "" : newName.trim())));
+    if (!res.optBoolean("ok"))
+      return I18n.t(
+          "กู้ชีตใหม่ไม่สำเร็จ • โปรดอัปเดตและ Deploy ไฟล์ Code.gs รุ่นล่าสุด (0.8.1+) ก่อน",
+          "Sheet recovery failed • Please update and deploy the latest Code.gs (0.8.1+) first");
+    String newSheetId = res.getString("sheetId");
+    // Merge all cached records + unsynced outbox items (outbox wins for same id).
+    java.util.LinkedHashMap<String, JSONObject> merged = new java.util.LinkedHashMap<>();
+    JSONArray cache = new JSONArray(p.getString("cache", "[]"));
+    for (int i = 0; i < cache.length(); i++) {
+      JSONObject r = new JSONObject(cache.getJSONObject(i).toString());
+      String rid = r.optString("id");
+      if (!rid.isEmpty()) merged.put(rid, r);
+    }
+    for (String key : p.getAll().keySet()) {
+      if (key.startsWith("out-")) {
+        JSONObject r = new JSONObject(p.getString(key, ""));
+        String rid = r.optString("id");
+        if (!rid.isEmpty()) merged.put(rid, r);
+      }
+    }
+    p.edit().putString("sheet", newSheetId).commit();
+
+    List<JSONObject> rows = new ArrayList<>(merged.values());
+    java.util.Set<String> uploadedIds = new java.util.HashSet<>();
+    int chunkSize = 50;
+    for (int off = 0; off < rows.size(); off += chunkSize) {
+      int end = Math.min(off + chunkSize, rows.size());
+      JSONArray batch = new JSONArray();
+      for (int i = off; i < end; i++) {
+        JSONObject r = new JSONObject(rows.get(i).toString());
+        r.put("version", "");
+        batch.put(new JSONObject().put("record", r).put("base", ""));
+      }
+      JSONObject up =
+          call(
+              url,
+              token,
+              member,
+              withGroup(
+                  p,
+                  new JSONObject()
+                      .put("action", "saveBatch")
+                      .put("id", newSheetId)
+                      .put("recover", true)
+                      .put("records", batch)));
+      if (!up.optBoolean("ok"))
+        return I18n.t(
+            "สร้างชีตใหม่แล้ว แต่อัปโหลดได้ " + uploadedIds.size() + "/" + rows.size() + " รายการ (ลองกดซิงก์อีกครั้ง)",
+            "New sheet created, uploaded " + uploadedIds.size() + "/" + rows.size() + " items (please sync again)");
+      JSONArray savedArr = up.optJSONArray("saved");
+      if (savedArr != null) {
+        for (int i = 0; i < savedArr.length(); i++) uploadedIds.add(savedArr.getString(i));
+      }
+    }
+    SharedPreferences.Editor clearEd = p.edit();
+    for (String rid : uploadedIds) clearEd.remove("out-" + rid).remove("conflict-" + rid);
+    clearEd.commit();
+    return I18n.t(
+            "กู้ชีตใหม่แล้ว (" + uploadedIds.size() + " รายการ) • ",
+            "Recovered sheet (" + uploadedIds.size() + " items) • ")
+        + run(p);
+  }
+
   static String migrateLegacyToHub(Context c, SharedPreferences p, String groupName)
       throws Exception {
     String url = p.getString("url", ""), token = secret(p.getString("key", ""), false);

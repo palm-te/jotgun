@@ -486,6 +486,26 @@ assert.ok(bigDvWrites>0);
 assert.equal(storage2['SHEET_CALC_V2_big-5000-ss'],'1');
 console.log('5,000-row Calc overload protection passed');
 
+// recoverSheet: replaces an unreadable/503 sheet without calling sheetById() on the broken sheet, preserves categories, and allows saveBatch recover:true with source='Sheet'
+const recRes=ctx.handle({schema:4,action:'recoverSheet',group:migGid,token:migRes.group.token,newName:'Froome_Hub'});
+assert.ok(recRes.ok&&recRes.sheetId&&recRes.sheetId!==migRoll.sheetId);
+assert.equal(storage['SHEET_CALC_V2_'+recRes.sheetId],'1');
+assert.ok(storage['INCOME_CATEGORIES_'+recRes.sheetId].includes('เงินเดือน'));
+const recUpload=ctx.handle({
+ schema:4,action:'saveBatch',group:migGid,id:recRes.sheetId,token:migRes.group.token,recover:true,
+ records:[
+  {base:'',record:{id:'rec-row-0001',date:'2026-12-30',type:'expense',description:'จากชีตเดิม',amount:'500.00',paid_by:'A',split:'A',category:'อาหาร',note:'',status:'active',payment_method:'เงินสด',bank:'',source:'Sheet'}},
+  {base:'',record:{id:'rec-row-0002',date:'2026-12-31',type:'income',description:'เงินเดือน',amount:'42000.00',paid_by:'A',split:'A',category:'เงินเดือน',note:'',status:'active',payment_method:'โอนเงิน',bank:'KBank',source:'App'}}
+ ]
+});
+assert.ok(recUpload.ok&&recUpload.saved.length===2&&recUpload.failed.length===0);
+const recList=ctx.handle({schema:4,action:'list',group:migGid,token:'tok-member-legacy',supportsTransfer:true,supportsIncome:true});
+assert.equal(recList.id,recRes.sheetId);
+assert.equal(recList.records.length,2);
+assert.ok(recList.records.some(r=>r.id==='rec-row-0001'&&r.source==='Sheet'));
+console.log('recoverSheet and recovery saveBatch passed');
+
+
 
 
 
