@@ -58,6 +58,7 @@ class Sync {
             out.write(
                 q.put("schema", 4)
                     .put("supportsTransfer", true)
+                    .put("supportsIncome", true)
                     .put("member", member)
                     .put("token", token)
                     .toString()
@@ -168,11 +169,25 @@ class Sync {
     return list;
   }
 
+  static void cacheIncomeCategories(SharedPreferences p, JSONArray names) {
+    p.edit()
+        .putString("groupIncomeCategories", names.toString())
+        .putBoolean("incomeCategoryApi", true)
+        .putLong("incomeCategoriesReceived", System.currentTimeMillis())
+        .apply();
+  }
+
   static CategoryResult saveCategories(SharedPreferences p, String base, JSONArray names)
       throws Exception {
+    return saveCategories(p, base, names, false);
+  }
+
+  static CategoryResult saveCategories(
+      SharedPreferences p, String base, JSONArray names, boolean forIncome) throws Exception {
     String url = p.getString("url", ""), token = secret(p.getString("key", ""), false);
     JSONArray expected = new JSONArray(base), next = names;
     List<String> original = categoryList(expected), proposed = categoryList(names);
+    String action = forIncome ? "incomeCategories" : "categories";
     // Each retry still uses the server's locked compare-and-set.
     for (int attempt = 0; attempt < 5; attempt++) {
       JSONObject result =
@@ -183,14 +198,15 @@ class Sync {
               withGroup(
                   p,
                   new JSONObject()
-                      .put("action", "categories")
+                      .put("action", action)
                       .put("id", p.getString("sheet", ""))
                       .put("base", expected)
                       .put("categories", next)));
       if (result.optBoolean("invalid")) return CategoryResult.INVALID;
       if (!result.optBoolean("ok") && !result.optBoolean("conflict")) return CategoryResult.DENIED;
       JSONArray current = result.getJSONArray("categories");
-      cacheCategories(p, current);
+      if (forIncome) cacheIncomeCategories(p, current);
+      else cacheCategories(p, current);
       if (current.toString().equals(next.toString())) return CategoryResult.SAVED;
       if (!result.optBoolean("conflict")) return CategoryResult.CONFLICT;
       List<String> latest = categoryList(current);
@@ -397,6 +413,9 @@ class Sync {
     if (response.optJSONArray("categories") != null)
       cacheCategories(p, response.getJSONArray("categories"));
     else p.edit().putBoolean("categoryApi", false).apply();
+    if (response.optJSONArray("incomeCategories") != null)
+      cacheIncomeCategories(p, response.getJSONArray("incomeCategories"));
+    else p.edit().putBoolean("incomeCategoryApi", false).apply();
   }
 
   static String run(SharedPreferences p) throws Exception {

@@ -353,8 +353,8 @@ assert.equal(dvAllowFlags[7],true);  // column G (split) allows custom "Name=Amo
 assert.equal(dvAllowFlags[6],false); // column F (paid_by) remains strict
 assert.equal(dvAllowFlags[3],false); // column C (type) remains strict
 
-// Automatic one-time Calc formula upgrade triggered on first custom split save
-let calcAFormulas=null,calcCGFormulas=null,calcWrites=0;
+// Automatic one-time Calc formula upgrade triggered on first custom split or income save
+let calcAFormulas=null,calcCGFormulas=null,calcHLFormulas=null,calcWrites=0;
 const csCalcSheet={
  getMaxRows:()=>11,
  getRange:(r,c,h,w)=>({
@@ -362,6 +362,7 @@ const csCalcSheet={
    calcWrites++;
    if(c===1&&w===1)calcAFormulas=f;
    if(c===3&&w===5)calcCGFormulas=f;
+   if(c===8&&w===5)calcHLFormulas=f;
   }
  })
 };
@@ -385,20 +386,49 @@ const csAutoNames=['ปาล์ม','กุน'];
 // Equal split save must NOT trigger Calc upgrade
 assert.ok(ctx2.save(csAutoTx,ctx2.read(csAutoTx,csAutoNames),{id:'auto-eq-0001',date:'2026-12-31',type:'expense',description:'กาแฟ',amount:'100.00',paid_by:'ปาล์ม',split:'ปาล์ม,กุน',category:'อาหาร',note:'',status:'active',payment_method:'เงินสด',bank:'',source:'App'},'',10).ok);
 assert.equal(calcWrites,0);
-assert.equal(storage2['CUSTOM_SPLIT_CALC_calc-auto-ss'],undefined);
-// First custom split save MUST trigger Calc upgrade once
+assert.equal(storage2['SHEET_CALC_V2_calc-auto-ss'],undefined);
+// First custom split save MUST trigger Calc upgrade once (A, C:G, and H:L)
 assert.ok(ctx2.save(csAutoTx,ctx2.read(csAutoTx,csAutoNames),{id:'auto-cs-0002',date:'2026-12-31',type:'expense',description:'หมูกระทะ',amount:'500.00',paid_by:'ปาล์ม',split:'ปาล์ม=300.00,กุน=200.00',category:'อาหาร',note:'',status:'active',payment_method:'โอนเงิน',bank:'SCB',source:'App'},'',10).ok);
-assert.equal(calcWrites,2);
-assert.equal(storage2['CUSTOM_SPLIT_CALC_calc-auto-ss'],'1');
+assert.equal(calcWrites,3);
+assert.equal(storage2['SHEET_CALC_V2_calc-auto-ss'],'1');
 assert.equal(calcAFormulas.length,10);
 assert.equal(calcCGFormulas.length,10);
+assert.equal(calcHLFormulas.length,10);
 assert.equal(calcCGFormulas[0].length,5);
-assert.ok(calcAFormulas[0][0].includes('FIND("=",M2)')&&calcAFormulas[0][0].includes('Transactions!E2'));
+assert.equal(calcHLFormulas[0].length,5);
+assert.ok(calcAFormulas[0][0].includes('FIND("=",M2)')&&calcAFormulas[0][0].includes('Transactions!C2="income"'));
 assert.ok(calcCGFormulas[0][0].includes('FIND("=",M2)')&&calcCGFormulas[0][0].includes('Members!A2'));
-// Second custom split save must skip redundant Calc rewrite
+assert.ok(calcHLFormulas[0][0].includes('Transactions!C2="income"')&&calcHLFormulas[0][0].includes('Transactions!C2="transfer"'));
+// Second custom split or income save must skip redundant Calc rewrite
 assert.ok(ctx2.save(csAutoTx,ctx2.read(csAutoTx,csAutoNames),{id:'auto-cs-0003',date:'2026-12-31',type:'expense',description:'ชาบู',amount:'600.00',paid_by:'กุน',split:'ปาล์ม=250.00,กุน=350.00',category:'อาหาร',note:'',status:'active',payment_method:'โอนเงิน',bank:'KBank',source:'App'},'',10).ok);
-assert.equal(calcWrites,2);
+assert.equal(calcWrites,3);
 console.log('Custom unequal splits, rename preservation, allowInvalid, and Calc auto-upgrade passed');
+
+// Income (Type A): normalize, exclusion from computeTransfers, supportsIncome filter, incomeCategories API, and Calc upgrade on first income save
+const incNorm=ctx.normalize({...direct,id:'inc-row-0001',type:'income',description:'เงินเดือน',amount:'42000',paid_by:'ปาล์ม',split:'ปาล์ม',category:'เงินเดือน'},names);
+assert.equal(incNorm.type,'income');
+assert.equal(incNorm.amount,'42000.00');
+assert.equal(incNorm.split,'ปาล์ม');
+// Income rejects different recipient, multiple split, or custom '='
+assert.throws(()=>ctx.normalize({...direct,id:'inc-bad-0001',type:'income',amount:'42000',paid_by:'ปาล์ม',split:'เมย์'},names));
+assert.throws(()=>ctx.normalize({...direct,id:'inc-bad-0002',type:'income',amount:'42000',paid_by:'ปาล์ม',split:'ปาล์ม,เมย์'},names));
+assert.throws(()=>ctx.normalize({...direct,id:'inc-bad-0003',type:'income',amount:'42000',paid_by:'ปาล์ม',split:'ปาล์ม=42000'},names));
+// computeTransfers completely ignores income
+const incTransfers=ctx.computeTransfers([
+ {type:'expense',status:'active',amount:'400.00',paid_by:'ปาล์ม',split:'ปาล์ม,เมย์'},
+ {type:'income',status:'active',amount:'42000.00',paid_by:'ปาล์ม',split:'ปาล์ม'},
+ {type:'income',status:'active',amount:'30000.00',paid_by:'เมย์',split:'เมย์'}
+],['ปาล์ม','เมย์']);
+assert.equal(JSON.stringify(incTransfers),JSON.stringify([{from:'เมย์',to:'ปาล์ม',amount:'200.00'}]));
+// Save income & incomeCategories via Personal Hub handle() + verify supportsIncome backward compatibility
+assert.ok(ctx.handle({schema:4,action:'save',group:migGid,id:migRoll.sheetId,token:migRes.group.token,base:'',record:{id:'hub-inc-0001',date:'2026-12-31',type:'income',description:'เงินเดือน ธ.ค.',amount:'42000.00',paid_by:'A',split:'A',category:'เงินเดือน',note:'',status:'active',payment_method:'โอนเงิน',bank:'KBank',source:'App'}}).ok);
+assert.ok(ctx.handle({schema:4,action:'incomeCategories',group:migGid,id:migRoll.sheetId,token:migRes.group.token,base:[],categories:['เงินเดือน','โบนัส','ปันผล']}).ok);
+const oldClientList=ctx.handle({schema:4,action:'list',group:migGid,token:'tok-member-legacy',supportsTransfer:true});
+assert.equal(oldClientList.records.some(r=>r.type==='income'),false);
+const newClientList=ctx.handle({schema:4,action:'list',group:migGid,token:'tok-member-legacy',supportsTransfer:true,supportsIncome:true});
+assert.equal(newClientList.records.some(r=>r.type==='income'&&r.id==='hub-inc-0001'),true);
+assert.equal(JSON.stringify(newClientList.incomeCategories),JSON.stringify(['เงินเดือน','โบนัส','ปันผล']));
+console.log('Income Type A, supportsIncome compatibility, and shared incomeCategories passed');
 
 
 
