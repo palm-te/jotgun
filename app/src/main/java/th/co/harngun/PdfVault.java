@@ -519,4 +519,380 @@ class PdfVault {
     if (issuer == null || issuer.isEmpty() || groupId == null || groupId.isEmpty()) return;
     prefs(c).edit().putString("lastGroup:" + issuer.toLowerCase(Locale.ROOT), groupId).apply();
   }
+
+  // --- Persistent Multi-Statement Draft Queue (Hybrid Review & Partial Save) ---
+
+  static final String REVIEW_PENDING = "pending";
+  static final String REVIEW_SAVED = "saved";
+  static final String REVIEW_SKIPPED = "skipped";
+
+  static final class DraftEntry {
+    final String entryId;
+    final Statements.MatchResult mr;
+    String reviewState; // pending | saved | skipped
+    boolean checked;
+    String savedGroupName = "";
+    final Set<String> splitMembers = new LinkedHashSet<>();
+    String customSplit = "";
+
+    DraftEntry(String entryId, Statements.MatchResult mr, String reviewState, boolean checked) {
+      this.entryId = entryId;
+      this.mr = mr;
+      this.reviewState = reviewState;
+      this.checked = checked;
+    }
+  }
+
+  static final class DraftStatement {
+    final String id;
+    final String fileName;
+    final String issuer;
+    final boolean usedAi;
+    String targetGroupId;
+    String payer;
+    final long createdAt;
+    long updatedAt;
+    int focusIndex;
+    int cancelledConvertCount;
+    Statements.StatementTotals statementTotals;
+    Statements.ChecksumReport checksum;
+    final List<DraftEntry> entries = new ArrayList<>();
+
+    DraftStatement(
+        String id,
+        String fileName,
+        String issuer,
+        boolean usedAi,
+        String targetGroupId,
+        String payer,
+        long createdAt,
+        long updatedAt) {
+      this.id = id;
+      this.fileName = fileName == null ? "statement.pdf" : fileName;
+      this.issuer = issuer == null ? "" : issuer;
+      this.usedAi = usedAi;
+      this.targetGroupId = targetGroupId == null ? "" : targetGroupId;
+      this.payer = payer == null ? "" : payer;
+      this.createdAt = createdAt;
+      this.updatedAt = updatedAt;
+    }
+
+    int pendingCount() {
+      int n = 0;
+      for (DraftEntry e : entries) if (REVIEW_PENDING.equals(e.reviewState)) n++;
+      return n;
+    }
+
+    int savedCount() {
+      int n = 0;
+      for (DraftEntry e : entries) if (REVIEW_SAVED.equals(e.reviewState)) n++;
+      return n;
+    }
+
+    int skippedCount() {
+      int n = 0;
+      for (DraftEntry e : entries) if (REVIEW_SKIPPED.equals(e.reviewState)) n++;
+      return n;
+    }
+
+    long pendingCents() {
+      long sum = 0;
+      for (DraftEntry e : entries)
+        if (REVIEW_PENDING.equals(e.reviewState)) sum += e.mr.item.cents;
+      return sum;
+    }
+
+    List<Statements.MatchResult> allMatchResults() {
+      List<Statements.MatchResult> out = new ArrayList<>(entries.size());
+      for (DraftEntry e : entries) out.add(e.mr);
+      return out;
+    }
+  }
+
+  private static SharedPreferences draftPrefs(Context c) {
+    return c.getSharedPreferences("pdf_drafts", 0);
+  }
+
+  static DraftStatement createDraft(
+      Context c,
+      String fileName,
+      String issuer,
+      boolean usedAi,
+      String targetGroupId,
+      String payer,
+      List<String> defaultMembers,
+      Statements.ReconcileSummary summary) {
+    long now = System.currentTimeMillis();
+    DraftStatement ds =
+        new DraftStatement(
+            UUID.randomUUID().toString(),
+            fileName,
+            issuer,
+            usedAi,
+            targetGroupId,
+            payer,
+            now,
+            now);
+    ds.cancelledConvertCount = summary.cancelledConvertCount;
+    ds.statementTotals = summary.statementTotals;
+    ds.checksum = summary.checksum;
+    for (Statements.MatchResult mr : summary.results) {
+      boolean skipInitial = Statements.ACTION_SKIP.equals(mr.action);
+      String rState = skipInitial ? REVIEW_SKIPPED : REVIEW_PENDING;
+      DraftEntry de = new DraftEntry(UUID.randomUUID().toString(), mr, rState, !skipInitial);
+      if (defaultMembers != null) de.splitMembers.addAll(defaultMembers);
+      ds.entries.add(de);
+    }
+    saveDraft(c, ds);
+    return ds;
+  }
+
+  static void saveDraft(Context c, DraftStatement ds) {
+    if (ds == null || ds.id == null || ds.id.isEmpty()) return;
+    ds.updatedAt = System.currentTimeMillis();
+    try {
+      JSONObject root = new JSONObject();
+      root.put("id", ds.id);
+      root.put("fileName", ds.fileName);
+      root.put("issuer", ds.issuer);
+      root.put("usedAi", ds.usedAi);
+      root.put("targetGroupId", ds.targetGroupId);
+      root.put("payer", ds.payer);
+      root.put("createdAt", ds.createdAt);
+      root.put("updatedAt", ds.updatedAt);
+      root.put("focusIndex", ds.focusIndex);
+      root.put("cancelledConvertCount", ds.cancelledConvertCount);
+      if (ds.statementTotals != null) {
+        root.put(
+            "totals",
+            new JSONObject()
+                .put("prev", ds.statementTotals.previousBalanceCents)
+                .put("pay", ds.statementTotals.paymentsCreditsCents)
+                .put("chg", ds.statementTotals.newChargesCents)
+                .put("bal", ds.statementTotals.statementBalanceCents));
+      }
+      if (ds.checksum != null) {
+        root.put(
+            "checksum",
+            new JSONObject()
+                .put("status", ds.checksum.status)
+                .put("expected", ds.checksum.expectedCents)
+                .put("actual", ds.checksum.actualCents)
+                .put("diff", ds.checksum.diffCents)
+                .put("labelTh", ds.checksum.labelTh)
+                .put("labelEn", ds.checksum.labelEn)
+                .put("selfCorrected", ds.checksum.selfCorrected));
+      }
+      JSONArray arr = new JSONArray();
+      for (DraftEntry de : ds.entries) {
+        Statements.MatchResult mr = de.mr;
+        Statements.Item it = mr.item;
+        JSONObject jo = new JSONObject();
+        jo.put("entryId", de.entryId);
+        jo.put("reviewState", de.reviewState);
+        jo.put("checked", de.checked);
+        jo.put("savedGroupName", de.savedGroupName == null ? "" : de.savedGroupName);
+        jo.put("customSplit", de.customSplit == null ? "" : de.customSplit);
+        JSONArray spArr = new JSONArray();
+        for (String m : de.splitMembers) spArr.put(m);
+        jo.put("splitMembers", spArr);
+        jo.put("status", mr.status);
+        jo.put("action", mr.action);
+        jo.put("selected", mr.selected);
+        jo.put("reasonTh", mr.reasonTh == null ? "" : mr.reasonTh);
+        jo.put("reasonEn", mr.reasonEn == null ? "" : mr.reasonEn);
+        jo.put(
+            "item",
+            new JSONObject()
+                .put("date", it.date)
+                .put("description", it.description)
+                .put("cents", it.cents)
+                .put("bank", it.bank)
+                .put("cardBrand", it.cardBrand)
+                .put("category", it.category)
+                .put("note", it.note)
+                .put("isCredit", it.isCredit)
+                .put("isPayment", it.isPayment)
+                .put("instCur", it.instCur)
+                .put("instTotal", it.instTotal)
+                .put("instPlanKey", it.instPlanKey)
+                .put("fingerprint", it.fingerprint));
+        if (mr.matched != null) {
+          jo.put(
+              "matched",
+              new JSONObject()
+                  .put("id", mr.matched.id)
+                  .put("groupId", mr.matched.groupId)
+                  .put("groupName", mr.matched.groupName)
+                  .put("date", mr.matched.date)
+                  .put("cents", mr.matched.cents)
+                  .put("description", mr.matched.description)
+                  .put("bank", mr.matched.bank)
+                  .put("paymentMethod", mr.matched.paymentMethod)
+                  .put("note", mr.matched.note));
+        }
+        arr.put(jo);
+      }
+      root.put("entries", arr);
+
+      SharedPreferences dp = draftPrefs(c);
+      List<String> order = draftOrder(dp);
+      order.remove(ds.id);
+      order.add(0, ds.id);
+      SharedPreferences.Editor ed = dp.edit().putString("draft_" + ds.id, root.toString());
+      while (order.size() > 12) {
+        String drop = order.remove(order.size() - 1);
+        ed.remove("draft_" + drop);
+      }
+      JSONArray ordArr = new JSONArray();
+      for (String id : order) ordArr.put(id);
+      ed.putString("order", ordArr.toString()).apply();
+    } catch (Exception ignored) {
+    }
+  }
+
+  private static List<String> draftOrder(SharedPreferences dp) {
+    List<String> out = new ArrayList<>();
+    try {
+      JSONArray arr = new JSONArray(dp.getString("order", "[]"));
+      for (int i = 0; i < arr.length(); i++) {
+        String id = arr.optString(i);
+        if (!id.isEmpty() && !out.contains(id)) out.add(id);
+      }
+    } catch (Exception ignored) {
+    }
+    return out;
+  }
+
+  static DraftStatement getDraft(Context c, String id) {
+    if (id == null || id.isEmpty()) return null;
+    String raw = draftPrefs(c).getString("draft_" + id, "");
+    if (raw.isEmpty()) return null;
+    try {
+      JSONObject root = new JSONObject(raw);
+      DraftStatement ds =
+          new DraftStatement(
+              root.getString("id"),
+              root.optString("fileName", "statement.pdf"),
+              root.optString("issuer", ""),
+              root.optBoolean("usedAi", false),
+              root.optString("targetGroupId", ""),
+              root.optString("payer", ""),
+              root.optLong("createdAt", System.currentTimeMillis()),
+              root.optLong("updatedAt", System.currentTimeMillis()));
+      ds.focusIndex = Math.max(0, root.optInt("focusIndex", 0));
+      ds.cancelledConvertCount = root.optInt("cancelledConvertCount", 0);
+      JSONObject tot = root.optJSONObject("totals");
+      if (tot != null) {
+        Statements.StatementTotals st = new Statements.StatementTotals();
+        st.previousBalanceCents = tot.optLong("prev", 0);
+        st.paymentsCreditsCents = tot.optLong("pay", 0);
+        st.newChargesCents = tot.optLong("chg", 0);
+        st.statementBalanceCents = tot.optLong("bal", 0);
+        ds.statementTotals = st;
+      }
+      JSONObject cs = root.optJSONObject("checksum");
+      if (cs != null) {
+        Statements.ChecksumReport rep =
+            new Statements.ChecksumReport(
+                cs.optString("status", Statements.ChecksumReport.STATUS_UNAVAILABLE),
+                cs.optLong("expected", 0),
+                cs.optLong("actual", 0),
+                cs.optLong("diff", 0),
+                cs.optString("labelTh", ""),
+                cs.optString("labelEn", ""));
+        rep.selfCorrected = cs.optBoolean("selfCorrected", false);
+        ds.checksum = rep;
+      }
+      JSONArray arr = root.optJSONArray("entries");
+      if (arr != null) {
+        for (int i = 0; i < arr.length(); i++) {
+          JSONObject jo = arr.getJSONObject(i);
+          JSONObject io = jo.getJSONObject("item");
+          Statements.Item it =
+              new Statements.Item(
+                  io.optString("date", ""),
+                  io.optString("description", ""),
+                  io.optLong("cents", 0),
+                  io.optString("bank", ""),
+                  io.optString("cardBrand", ""),
+                  io.optString("category", ""),
+                  io.optBoolean("isCredit", false),
+                  io.optBoolean("isPayment", false),
+                  io.optInt("instCur", 0),
+                  io.optInt("instTotal", 0));
+          it.note = io.optString("note", it.note);
+          if (!io.optString("instPlanKey").isEmpty()) it.instPlanKey = io.optString("instPlanKey");
+          it.fingerprint = io.optString("fingerprint", "");
+          Statements.MatchResult mr =
+              new Statements.MatchResult(
+                  it,
+                  jo.optString("status", Statements.STATUS_NEW),
+                  jo.optString("action", Statements.ACTION_ADD),
+                  jo.optBoolean("selected", true));
+          mr.reasonTh = jo.optString("reasonTh", "");
+          mr.reasonEn = jo.optString("reasonEn", "");
+          JSONObject mo = jo.optJSONObject("matched");
+          if (mo != null) {
+            mr.matched =
+                new Statements.ExistingEntry(
+                    mo.optString("id", ""),
+                    mo.optString("groupId", ""),
+                    mo.optString("groupName", ""),
+                    mo.optString("date", ""),
+                    mo.optLong("cents", 0),
+                    mo.optString("description", ""),
+                    mo.optString("bank", ""),
+                    mo.optString("paymentMethod", ""),
+                    mo.optString("note", ""));
+          }
+          DraftEntry de =
+              new DraftEntry(
+                  jo.optString("entryId", UUID.randomUUID().toString()),
+                  mr,
+                  jo.optString("reviewState", REVIEW_PENDING),
+                  jo.optBoolean("checked", false));
+          de.savedGroupName = jo.optString("savedGroupName", "");
+          de.customSplit = jo.optString("customSplit", "");
+          JSONArray spArr = jo.optJSONArray("splitMembers");
+          if (spArr != null) {
+            for (int j = 0; j < spArr.length(); j++) {
+              String m = spArr.optString(j);
+              if (!m.isEmpty()) de.splitMembers.add(m);
+            }
+          }
+          ds.entries.add(de);
+        }
+      }
+      return ds;
+    } catch (Exception ignored) {
+      return null;
+    }
+  }
+
+  static List<DraftStatement> listDrafts(Context c) {
+    SharedPreferences dp = draftPrefs(c);
+    List<DraftStatement> out = new ArrayList<>();
+    for (String id : draftOrder(dp)) {
+      DraftStatement ds = getDraft(c, id);
+      if (ds != null) out.add(ds);
+    }
+    return out;
+  }
+
+  static void deleteDraft(Context c, String id) {
+    if (id == null || id.isEmpty()) return;
+    SharedPreferences dp = draftPrefs(c);
+    List<String> order = draftOrder(dp);
+    order.remove(id);
+    JSONArray ordArr = new JSONArray();
+    for (String x : order) ordArr.put(x);
+    dp.edit().remove("draft_" + id).putString("order", ordArr.toString()).commit();
+  }
+
+  static int totalPendingDraftItems(Context c) {
+    int n = 0;
+    for (DraftStatement ds : listDrafts(c)) n += ds.pendingCount();
+    return n;
+  }
 }
