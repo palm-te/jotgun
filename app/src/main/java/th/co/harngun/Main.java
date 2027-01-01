@@ -501,6 +501,58 @@ public class Main extends Activity {
         .show();
   }
 
+  void recoverSheetDialog() {
+    int localCount = 0;
+    try {
+      Set<String> ids = new HashSet<>();
+      JSONArray cache = new JSONArray(p.getString("cache", "[]"));
+      for (int i = 0; i < cache.length(); i++) {
+        String rid = cache.getJSONObject(i).optString("id");
+        if (!rid.isEmpty()) ids.add(rid);
+      }
+      for (String k : p.getAll().keySet()) {
+        if (k.startsWith("out-")) {
+          String rid = new JSONObject(p.getString(k, "")).optString("id");
+          if (!rid.isEmpty()) ids.add(rid);
+        }
+      }
+      localCount = ids.size();
+    } catch (Exception ignored) {
+    }
+    LinearLayout l = col();
+    muted(
+        l,
+        t(
+            "ใช้เมื่อไฟล์ Google Sheets เดิมค้างหรือเปิดไม่ได้ (503)\n\n"
+                + "ระบบจะสร้างชีตใหม่สะอาด (5,000 แถว ไม่มีแท็บ Calc) แชร์ให้สมาชิกเดิมครบทุกคน อัปโหลดข้อมูลทั้งหมดที่มีในเครื่องนี้ ("
+                + localCount
+                + " รายการ) ขึ้นชีตใหม่ และสลับให้สมาชิกทุกคนซิงก์ต่อได้ทันทีโดยไม่ต้องส่งลิงก์เชิญใหม่",
+            "Use if the current Google Sheet is stuck or fails to open (503).\n\n"
+                + "Creates a clean 5,000-row sheet (no Calc tab) shared with all existing members, uploads all "
+                + localCount
+                + " local records from this device, and auto-switches everyone without re-inviting."),
+        13);
+    String curName = Groups.active(this).name;
+    EditText nextName = field(l, t("ชื่อชีตใหม่", "New sheet name"), curName);
+    muted(
+        l,
+        t(
+            "หมายเหตุ: ต้องอัปเดตและ Deploy ไฟล์ Code.gs รุ่น 0.8.1+ ก่อนกดกู้ชีต",
+            "Note: Requires deploying Code.gs v0.8.1+ first."),
+        12);
+    new AlertDialog.Builder(this)
+        .setTitle(t("🛠 กู้ชีตใหม่จากข้อมูลในเครื่อง", "🛠 Recover sheet from device"))
+        .setView(l)
+        .setPositiveButton(
+            t("กู้ชีตใหม่เลย", "Recover now"),
+            (d, w) -> {
+              String nn = str(nextName).isEmpty() ? curName : str(nextName);
+              task(() -> Sync.recoverSheet(p, nn));
+            })
+        .setNegativeButton(t("ยกเลิก", "Cancel"), null)
+        .show();
+  }
+
   void migrateLegacyDialog() {
     LinearLayout l = col();
     muted(
@@ -3582,6 +3634,12 @@ public class Main extends Activity {
             hubOn ? t("ตั้งค่าการเชื่อมต่อ", "Connection settings") : t("เชื่อม Google Sheets", "Connect Sheets"),
             this::setupHubWizard);
         grpCard.addView(shRow2, -1, -2);
+        if (groupMode && p.getBoolean("owner", false)) {
+          subtleButton(
+              grpCard,
+              t("🛠 กู้ชีตใหม่จากข้อมูลในเครื่อง", "🛠 Recover sheet from device"),
+              this::recoverSheetDialog);
+        }
 
         if (groupMode) {
           try {
