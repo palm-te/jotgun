@@ -6236,26 +6236,35 @@ public class Main extends Activity {
               : r.optString("type").equals("settlement") ? 1 : 0
     };
 
-    // Quick top Expense / Income toggle for manual entries (keeps slip review field order intact)
-    TextView[] topQuickBtns = new TextView[2];
-    if (!slip) {
-      LinearLayout topSeg = row();
-      topSeg.setPadding(dp(4), dp(4), dp(4), dp(4));
-      style(topSeg, 0xffeef5f2, 18, 0);
-      String[] topLbls = {t("↗ รายจ่าย", "↗ Expense"), t("↙ รายรับ", "↙ Income")};
-      for (int i = 0; i < 2; i++) {
-        TextView tb = new TextView(this);
-        tb.setText(topLbls[i]);
-        tb.setTextSize(13.5f);
-        tb.setGravity(Gravity.CENTER);
-        tb.setPadding(dp(8), dp(9), dp(8), dp(9));
-        topQuickBtns[i] = tb;
-        topSeg.addView(tb, new LinearLayout.LayoutParams(0, -2, 1));
-      }
-      LinearLayout.LayoutParams tsLp = new LinearLayout.LayoutParams(-1, -2);
-      tsLp.setMargins(0, 0, 0, dp(10));
-      coreCard.addView(topSeg, tsLp);
-    }
+    // Unified 1x4 Type selector: at top of coreCard for manual entries, or in splitCard for slips
+    TextView[] segBtns = new TextView[4];
+    String[] segLabels = {
+      t("↗ รายจ่าย", "↗ Expense"),
+      t("↩ คืนเงิน", "↩ Settle"),
+      t("⇄ โอนเอง", "⇄ Transfer"),
+      t("↙ รายรับ", "↙ Income")
+    };
+    int[] segOrder = {0, 3, 1, 2};
+    java.util.function.Consumer<LinearLayout> addTypeBar1x4 =
+        host -> {
+          LinearLayout segWrap = row();
+          segWrap.setPadding(dp(4), dp(4), dp(4), dp(4));
+          style(segWrap, 0xffeaf2ee, 18, 0);
+          for (int code : segOrder) {
+            TextView sb = new TextView(this);
+            sb.setText(segLabels[code]);
+            sb.setTextSize(11.5f);
+            sb.setSingleLine(true);
+            sb.setGravity(Gravity.CENTER);
+            sb.setPadding(dp(2), dp(9), dp(2), dp(9));
+            segBtns[code] = sb;
+            segWrap.addView(sb, new LinearLayout.LayoutParams(0, -2, 1));
+          }
+          LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(-1, -2);
+          segLp.setMargins(0, 0, 0, dp(10));
+          host.addView(segWrap, segLp);
+        };
+    if (!slip) addTypeBar1x4.accept(coreCard);
 
     EditText title = field(coreCard, t("ชื่อรายการ", "Title"), defaultDesc);
     title.setHint(
@@ -6437,37 +6446,13 @@ public class Main extends Activity {
         });
     coreCard.addView(dateRow, -1, -2);
 
-    // === Card 2: Type (Expense / + Income / Settle / Transfer), Payer/Receiver, Split ===
+    // === Card 2: Payer/Receiver, Split (plus 1x4 Type bar when reviewing a slip) ===
     LinearLayout splitCard = sheetCard(l);
-    TextView typeLbl = line(splitCard, t("ประเภท", "Type"), 12.5f);
-    typeLbl.setTextColor(0xff46534e);
-    typeLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-
-    // 4-option Type selector: Row 1 [↗ รายจ่าย | ↙ รายรับ], Row 2 [↩ คืนเงิน | ⇄ โอนเอง]
-    TextView[] segBtns = new TextView[4];
-    String[] segLabels = {
-      t("↗ รายจ่าย", "↗ Expense"),
-      t("↩ คืนเงิน", "↩ Settle"),
-      t("⇄ โอนเอง", "⇄ Transfer"),
-      t("↙ รายรับ", "↙ Income")
-    };
-    int[][] segRows = {{0, 3}, {1, 2}};
-    for (int rowIdx = 0; rowIdx < segRows.length; rowIdx++) {
-      LinearLayout segWrap = row();
-      segWrap.setPadding(dp(4), dp(4), dp(4), dp(4));
-      style(segWrap, rowIdx == 0 ? 0xffeaf2ee : 0xfff3f7f5, 20, 0);
-      for (int code : segRows[rowIdx]) {
-        TextView sb = new TextView(this);
-        sb.setText(segLabels[code]);
-        sb.setTextSize(13);
-        sb.setGravity(Gravity.CENTER);
-        sb.setPadding(dp(6), dp(8), dp(6), dp(8));
-        segBtns[code] = sb;
-        segWrap.addView(sb, new LinearLayout.LayoutParams(0, -2, 1));
-      }
-      LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(-1, -2);
-      segLp.setMargins(0, 0, 0, rowIdx == 0 ? dp(6) : dp(10));
-      splitCard.addView(segWrap, segLp);
+    if (slip) {
+      TextView typeLbl = line(splitCard, t("ประเภท", "Type"), 12.5f);
+      typeLbl.setTextColor(0xff46534e);
+      typeLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+      addTypeBar1x4.accept(splitCard);
     }
 
     String[][] rosterRef = {names(targetPrefs[0])};
@@ -6891,10 +6876,6 @@ public class Main extends Activity {
           refreshForm[0].run();
         };
 
-    if (topQuickBtns[0] != null) {
-      topQuickBtns[0].setOnClickListener(v -> selectType.accept(0));
-      topQuickBtns[1].setOnClickListener(v -> selectType.accept(3));
-    }
     for (int i = 0; i < 4; i++) {
       int idx = i;
       segBtns[i].setOnClickListener(v -> selectType.accept(idx));
@@ -6935,21 +6916,11 @@ public class Main extends Activity {
                   });
             }
           }
-          if (topQuickBtns[0] != null) {
-            boolean expOn = typeIdx[0] == 0;
-            boolean incOn = typeIdx[0] == 3;
-            style(topQuickBtns[0], expOn ? 0xffc63d32 : 0x00000000, 14, 0);
-            topQuickBtns[0].setTextColor(expOn ? 0xffffffff : 0xff46534e);
-            topQuickBtns[0].setTypeface(Typeface.DEFAULT, expOn ? Typeface.BOLD : Typeface.NORMAL);
-            style(topQuickBtns[1], incOn ? 0xff0f8a5f : 0x00000000, 14, 0);
-            topQuickBtns[1].setTextColor(incOn ? 0xffffffff : 0xff46534e);
-            topQuickBtns[1].setTypeface(Typeface.DEFAULT, incOn ? Typeface.BOLD : Typeface.NORMAL);
-          }
           int[] segActColors = {0xffc63d32, 0xffb85d00, 0xff3b5ccc, 0xff0f8a5f};
           for (int i = 0; i < 4; i++) {
             boolean act = i == typeIdx[0];
             int actBg = segActColors[i];
-            style(segBtns[i], act ? actBg : 0x00000000, 16, 0);
+            style(segBtns[i], act ? actBg : 0x00000000, 14, 0);
             segBtns[i].setTextColor(act ? 0xffffffff : 0xff3b4b45);
             segBtns[i].setTypeface(Typeface.DEFAULT, act ? Typeface.BOLD : Typeface.NORMAL);
           }
