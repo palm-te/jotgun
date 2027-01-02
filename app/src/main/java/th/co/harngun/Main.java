@@ -7389,10 +7389,11 @@ public class Main extends Activity {
             dupBannerHost.setVisibility(View.GONE);
             return;
           }
+          final long finalAmtCents = curAmtCents;
           Statements.ExistingEntry match =
               Statements.findDuplicateCandidate(
                   dateIso[0],
-                  curAmtCents,
+                  finalAmtCents,
                   str(title),
                   selectedMethod[0],
                   r.optString("photo"),
@@ -7472,7 +7473,7 @@ public class Main extends Activity {
                     String[] splitErr = {""};
                     String mergedSplit =
                         typeIdx[0] == 0
-                            ? splitCtrl.buildSplitOrError(curAmtCents, splitErr)
+                            ? splitCtrl.buildSplitOrError(finalAmtCents, splitErr)
                             : "";
                     if (!mergedSplit.isEmpty() && Group.isCustomSplit(mergedSplit)) {
                       existObj.put("split", mergedSplit);
@@ -7492,7 +7493,7 @@ public class Main extends Activity {
                     ged.apply();
                     dlg.dismiss();
                     render();
-                    syncGroup(match.groupId);
+                    if (match.groupId.equals(Groups.activeId(this))) sync();
                     toast(t("รวมรายละเอียดใบเสร็จเข้าตัวเดิมแล้ว", "Merged receipt into existing entry"));
                   } catch (Exception ex) {
                     toast(t("รวมรายการไม่สำเร็จ", "Failed to merge"));
