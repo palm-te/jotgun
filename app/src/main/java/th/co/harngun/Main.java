@@ -961,6 +961,18 @@ public class Main extends Activity {
     return b;
   }
 
+  void setStartIcon(TextView tv, int resId, int tintColor, int sizeDp) {
+    android.graphics.drawable.Drawable d = getDrawable(resId);
+    if (d == null) return;
+    d = d.mutate();
+    d.setTint(tintColor);
+    int px = dp(sizeDp);
+    d.setBounds(0, 0, px, px);
+    tv.setCompoundDrawablesRelative(d, null, null, null);
+    tv.setCompoundDrawablePadding(dp(5));
+    tv.setGravity(Gravity.CENTER_VERTICAL);
+  }
+
   LinearLayout card() {
     LinearLayout c = col();
     style(c, 0xffffffff, 24, 0xffe3ece8);
@@ -3742,12 +3754,14 @@ public class Main extends Activity {
         HorizontalScrollView actionsScroll = new HorizontalScrollView(this);
         actionsScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout actions = row();
-        chipButton(
-            actions,
-            t("📷 ถ่ายใบเสร็จ", "📷 Scan receipt"),
-            0xff006b5b,
-            0xffffffff,
-            () -> launchReceiptCamera(null));
+        Button scanRcptBtn =
+            chipButton(
+                actions,
+                t("ถ่ายใบเสร็จ", "Scan receipt"),
+                0xff006b5b,
+                0xffffffff,
+                () -> launchReceiptCamera(null));
+        setStartIcon(scanRcptBtn, R.drawable.ic_receipt_scan, 0xffffffff, 16);
         chipButton(
             actions,
             t("＋ เลือกรูป", "＋ Pick slip"),
@@ -3759,28 +3773,40 @@ public class Main extends Activity {
                         .setType("image/*")
                         .addCategory(Intent.CATEGORY_OPENABLE),
                     1));
-        chipButton(
-            actions,
-            t("📄 บิลบัตร PDF", "📄 Card PDF"),
-            0xffefe8fb,
-            0xff6246b0,
-            () ->
-                startActivityForResult(
-                    new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                        .setType("application/pdf")
-                        .addCategory(Intent.CATEGORY_OPENABLE),
-                    3));
+        Button cardPdfBtn =
+            chipButton(
+                actions,
+                t("บิลบัตร PDF", "Card PDF"),
+                0xffefe8fb,
+                0xff6246b0,
+                () ->
+                    startActivityForResult(
+                        new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .setType("application/pdf")
+                            .addCategory(Intent.CATEGORY_OPENABLE),
+                        3));
+        setStartIcon(cardPdfBtn, R.drawable.ic_card_pdf, 0xff6246b0, 16);
         chipButton(
             actions,
             t("ตั้งค่าสแกน", "Scan settings"),
             0xffe8f1ed,
             0xff1f332d,
-            () ->
-                new AlertDialog.Builder(this)
-                    .setTitle(t("สแกนสลิปในเครื่องตั้งแต่เมื่อไร", "Scan device photos since"))
-                    .setItems(
-                        new String[] {t("วันนี้", "Today"), t("ย้อนหลัง 7 วัน", "Last 7 days")},
-                        (d, i) -> {
+            () -> {
+              boolean bankOnly = slips.getBoolean("bankAlbumsOnly", false);
+              String[] opts = {
+                t("เริ่มสแกนตั้งแต่วันนี้", "Scan photos since today"),
+                t("เริ่มสแกนย้อนหลัง 7 วัน", "Scan photos from last 7 days"),
+                (bankOnly ? "✓ " : "   ")
+                    + t("เฉพาะอัลบั้มธนาคาร (กันแคปหน้าจอหลุด)", "Bank albums only (skip screenshots)"),
+                (!bankOnly ? "✓ " : "   ")
+                    + t("ทุกรูปในเครื่อง (รวม Screenshots)", "All device photos (incl. Screenshots)")
+              };
+              new AlertDialog.Builder(this)
+                  .setTitle(t("ตั้งค่าการสแกนสลิป", "Slip scan settings"))
+                  .setItems(
+                      opts,
+                      (d, i) -> {
+                        if (i == 0 || i == 1) {
                           slips
                               .edit()
                               .putLong(
@@ -3795,8 +3821,22 @@ public class Main extends Activity {
                                   ? new String[] {permission(), partial}
                                   : new String[] {permission()},
                               2);
-                        })
-                    .show());
+                        } else {
+                          boolean nextBankOnly = (i == 2);
+                          slips.edit().putBoolean("bankAlbumsOnly", nextBankOnly).apply();
+                          toast(
+                              nextBankOnly
+                                  ? t(
+                                      "ตั้งเป็นสแกนเฉพาะอัลบั้มธนาคารแล้ว",
+                                      "Set to scan bank albums only")
+                                  : t(
+                                      "ตั้งเป็นสแกนทุกรูปในเครื่องแล้ว",
+                                      "Set to scan all device photos"));
+                          render();
+                        }
+                      })
+                  .show();
+            });
         actionsScroll.addView(actions);
         LinearLayout.LayoutParams asLp = new LinearLayout.LayoutParams(-1, -2);
         asLp.setMargins(0, dp(6), 0, dp(4));
@@ -3808,12 +3848,16 @@ public class Main extends Activity {
                 "Auto-scans Thai bank slips, or share credit card PDFs directly from bank apps / Gmail to JotGun"),
             12);
         if (slips.contains("since")) {
+          boolean bankOnlyNow = slips.getBoolean("bankAlbumsOnly", false);
           muted(
               ctrl,
               t("เริ่มสแกน ", "Since ")
                   + Instant.ofEpochSecond(slips.getLong("since", 0))
                       .atZone(ZoneId.systemDefault())
-                      .toLocalDate(),
+                      .toLocalDate()
+                  + (bankOnlyNow
+                      ? t(" • เฉพาะอัลบั้มธนาคาร", " • Bank albums only")
+                      : t(" • ทุกรูปในเครื่อง", " • All photos")),
               12);
           if (checkSelfPermission(permission())
               != android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -6315,8 +6359,9 @@ public class Main extends Activity {
     TextView sourcePill;
     if (!slip && !existing) {
       sourcePill =
-          badge(topBar, t("📷 ถ่ายใบเสร็จ", "📷 Scan receipt"), 0xff006b5b, 0xffffffff);
+          badge(topBar, t("ถ่ายใบเสร็จ", "Scan receipt"), 0xff006b5b, 0xffffffff);
       sourcePill.setPadding(dp(11), dp(6), dp(11), dp(6));
+      setStartIcon(sourcePill, R.drawable.ic_receipt_scan, 0xffffffff, 15);
       sourcePill.setOnClickListener(v -> launchReceiptCamera(dlg::dismiss));
     } else {
       sourcePill =

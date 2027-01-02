@@ -249,6 +249,7 @@ class Photos {
           Build.VERSION.SDK_INT >= 29
               ? new String[] {"_id", "date_modified", "_size", "bucket_display_name", "relative_path"}
               : new String[] {"_id", "date_modified", "_size", "bucket_display_name"};
+      boolean bankAlbumsOnly = p.getBoolean("bankAlbumsOnly", false);
       List<Uri> others = new ArrayList<>();
       try (android.database.Cursor cur =
           c.getContentResolver()
@@ -261,7 +262,7 @@ class Photos {
         while (cur != null && images.size() < 30 && cur.moveToNext()) {
           String relPath = Build.VERSION.SDK_INT >= 29 ? cur.getString(4) : null;
           boolean bank = Rules.bankAlbum(cur.getString(3), relPath);
-          if (!bank && others.size() >= 30) continue;
+          if (!bank && (bankAlbumsOnly || others.size() >= 30)) continue;
           Uri key =
               ContentUris.withAppendedId(base, cur.getLong(0))
                   .buildUpon()
@@ -272,9 +273,11 @@ class Photos {
           } else if (!p.contains("seen" + key)) others.add(key);
         }
       }
-      for (Uri key : others) {
-        if (images.size() >= 30) break;
-        images.put(key, false);
+      if (!bankAlbumsOnly) {
+        for (Uri key : others) {
+          if (images.size() >= 30) break;
+          images.put(key, false);
+        }
       }
     }
     boolean useAi = Gemini.isEnabled(c);
@@ -340,21 +343,25 @@ class Photos {
                   if (useAi) {
                     try {
                       JSONObject ai = Gemini.parseSlip(c, b, cats);
-                      if (!ai.optString("amount").isEmpty()) amt = ai.optString("amount");
-                      if (!ai.optString("date").isEmpty()) day = ai.optString("date");
-                      if (!ai.optString("bank").isEmpty()) bank = ai.optString("bank");
-                      if (!ai.optString("destination").isEmpty()) dest = ai.optString("destination");
-                      if (!ai.optString("description").isEmpty()) desc = ai.optString("description");
-                      if (!ai.optString("category").isEmpty()) cat = ai.optString("category");
-                      aiUsed = true;
+                      if (!trusted && !ai.optBoolean("is_slip", true)) {
+                        accepted = false;
+                      } else {
+                        if (!ai.optString("amount").isEmpty()) amt = ai.optString("amount");
+                        if (!ai.optString("date").isEmpty()) day = ai.optString("date");
+                        if (!ai.optString("bank").isEmpty()) bank = ai.optString("bank");
+                        if (!ai.optString("destination").isEmpty()) dest = ai.optString("destination");
+                        if (!ai.optString("description").isEmpty()) desc = ai.optString("description");
+                        if (!ai.optString("category").isEmpty()) cat = ai.optString("category");
+                        aiUsed = true;
+                      }
                     } catch (Exception ignored) {
                     }
                   }
-                  if (day.isEmpty()) {
+                  if (accepted && day.isEmpty()) {
                     day = Rules.date(text);
                     if (day.isEmpty()) day = retryDate(api, b, bank);
                   }
-                  if (dest.isEmpty()) {
+                  if (accepted && dest.isEmpty()) {
                     dest = Rules.destination(spatial);
                     if (dest.isEmpty()) dest = Rules.destination(text);
                     if (dest.isEmpty()) dest = retryDestination(api, b);

@@ -44,7 +44,8 @@ public class RulesTest {
     eq(false, Rules.scbAlbum(null));
     eq(true, Rules.candidate(true, "", "", ""));
     eq(false, Rules.candidate(false, "", "", ""));
-    eq(true, Rules.candidate(false, "12.00", "", "ชำระเงิน"));
+    eq(true, Rules.candidate(false, "12.00", "", "ชำระเงินสำเร็จ 12.00 บาท"));
+    eq(false, Rules.candidate(false, "12.00", "", "ชำระเงิน"));
     eq("SCB", Rules.bank("SCB EASY"));
     eq("ttb", Rules.bank("T T B"));
     eq("KTB", Rules.bank("Krungthai NEXT"));
@@ -171,8 +172,14 @@ public class RulesTest {
     for (String nonBank :
         new String[] {"Camera", "Screenshots", "Download", "LINE", "Pictures", "Makeup", "NotSCB"})
       eq(false, Rules.bankAlbum(nonBank, "Pictures/" + nonBank + "/"));
-    eq(true, Rules.candidate(false, "85.00", "", "85.00 บาท"));
+    // Screenshot false-positive rejection vs real bank slip acceptance
+    eq(false, Rules.candidate(false, "85.00", "", "85.00 บาท"));
+    eq(false, Rules.candidate(false, "120.00", "", "จดกัน ยอดรอเคลียร์ 120.00 บาท"));
+    eq(false, Rules.candidate(false, "199.00", "", "เพิ่มลงรถเข็น 199.00 บาท"));
+    eq(false, Rules.candidate(false, "15420.00", "KBank", "K PLUS ยอดเงินที่ใช้ได้ 15,420.00"));
     eq(true, Rules.candidate(false, "120.00", "", "PromptPay 120.00"));
+    eq(true, Rules.candidate(false, "450.00", "KBank", "โอนเงินสำเร็จ 450.00 บาท 02 ม.ค. 70 14:22"));
+    eq(true, Rules.candidate(false, "320.00", "SCB", "SCB โอนเงิน xxx-x-x1234-x 14:05 320.00"));
 
     // Credit card bill-payment slip detection
     eq(true, Rules.isCreditCardBillPayment("บัตรเครดิตกสิกรไทย", ""));

@@ -138,12 +138,39 @@ public class Rules {
     return false;
   }
 
+  private static final Pattern NON_SLIP_SCREENSHOT =
+      Pattern.compile(
+          "(?is)(จดกัน|jotgun|ยอดรอเคลียร์|สแกนอัตโนมัติ|จัดการกลุ่ม|รายการประจำ"
+              + "|เพิ่มลงรถเข็น|ตะกร้าสินค้า|เก็บโค้ด|จัดส่งฟรี|ยอดขายแล้ว|add\\s+to\\s+cart|buy\\s+now)");
+
+  private static final Pattern STRONG_SLIP_MARKER =
+      Pattern.compile(
+          "(?is)(โอนเงินสำเร็จ|ทำรายการสำเร็จ|ชำระเงินสำเร็จ|จ่ายบิลสำเร็จ|ชำระบิลสำเร็จ"
+              + "|รหัสอ้างอิง|เลขที่อ้างอิง|เลขที่รายการ|รหัสธุรกรรม|เลขที่ธุรกรรม"
+              + "|ผู้โอน|ผู้รับเงิน|บัญชีผู้รับ|พร้อมเพย์|สลิปโอนเงิน|ค่าธรรมเนียม"
+              + "|transfer\\s+successful|payment\\s+successful|transaction\\s+successful"
+              + "|successful\\s+transfer|promptpay|biller\\s*id|e-?slip"
+              + "|ref(?:erence)?\\s*(?:no|id|code|\\.|#|:))");
+
+  private static final Pattern TRANSFER_WORD =
+      Pattern.compile("(?is)(โอนเงิน|ชำระเงิน|จ่ายบิล|ชำระบิล|transfer|payment|paid|receipt|successful)");
+
+  private static final Pattern SLIP_MASKED_ACCOUNT =
+      Pattern.compile("(?i)(?:x{2,}[-\\s]?x[-\\s]?x?\\d|x{3,}[-\\s]?\\d{2,}|\\*{3,}[-\\s]?\\d{2,})");
+
+  private static final Pattern TIME_STAMP = Pattern.compile("(?<!\\d)\\d{1,2}:\\d{2}(?!\\d)");
+
   static boolean candidate(boolean trustedFolder, String amt, String bank, String text) {
-    return trustedFolder
-        || (!amt.isEmpty()
-            && (!bank.isEmpty()
-                || text.matches(
-                    "(?is).*(โอน|ธนาคาร|รายการ|พร้อมเพย์|ชำระ|สลิป|บาท|บิล|ผู้รับ|ผู้โอน|เลขที่อ้างอิง|รหัสอ้างอิง|transfer|successful|bank|transaction|amount|promptpay|receipt|payment|paid|biller|thb|baht).*")));
+    if (trustedFolder) return true;
+    if (amt == null || amt.isEmpty() || text == null || text.isEmpty()) return false;
+    if (NON_SLIP_SCREENSHOT.matcher(text).find()) return false;
+    if (STRONG_SLIP_MARKER.matcher(text).find()) return true;
+    boolean hasBank = bank != null && !bank.isEmpty();
+    boolean hasTransfer = TRANSFER_WORD.matcher(text).find();
+    boolean hasMasked = SLIP_MASKED_ACCOUNT.matcher(text).find();
+    boolean hasDateOrTime = !date(text).isEmpty() || TIME_STAMP.matcher(text).find();
+    if (hasBank && (hasTransfer || hasMasked) && hasDateOrTime) return true;
+    return hasTransfer && hasMasked && hasDateOrTime;
   }
 
   static String date(String raw) {
