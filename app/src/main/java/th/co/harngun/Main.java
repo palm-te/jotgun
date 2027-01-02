@@ -5722,8 +5722,12 @@ public class Main extends Activity {
     LinearLayout curCol = new LinearLayout(this);
     curCol.setOrientation(LinearLayout.VERTICAL);
     EditText curInstEt =
-        field(curCol, t("งวดถัดไป (งวดที่)", "Next installment #"), String.valueOf(Math.max(1, draft.nextInstallment)));
+        field(
+            curCol,
+            t("งวดถัดไป (งวดที่)", "Next installment #"),
+            (isEdit && draft.totalInstallments > 0) ? String.valueOf(Math.max(1, draft.nextInstallment)) : "");
     curInstEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+    curInstEt.setHint(t("เช่น 1, 13", "e.g. 1, 13"));
     LinearLayout.LayoutParams ccl = new LinearLayout.LayoutParams(0, -2, 1);
     ccl.setMargins(0, 0, dp(6), 0);
     instInputs.addView(curCol, ccl);
@@ -5731,8 +5735,12 @@ public class Main extends Activity {
     LinearLayout maxCol = new LinearLayout(this);
     maxCol.setOrientation(LinearLayout.VERTICAL);
     EditText maxInstEt =
-        field(maxCol, t("จำนวนงวดทั้งหมด", "Total installments"), draft.totalInstallments > 0 ? String.valueOf(draft.totalInstallments) : "48");
+        field(
+            maxCol,
+            t("จำนวนงวดทั้งหมด", "Total installments"),
+            (isEdit && draft.totalInstallments > 0) ? String.valueOf(draft.totalInstallments) : "");
     maxInstEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+    maxInstEt.setHint(t("เช่น 48", "e.g. 48"));
     LinearLayout.LayoutParams mcl = new LinearLayout.LayoutParams(0, -2, 1);
     mcl.setMargins(dp(6), 0, 0, 0);
     instInputs.addView(maxCol, mcl);
@@ -6568,6 +6576,12 @@ public class Main extends Activity {
     int[] recDayRef = {Recurring.clampDay(initRecDay)};
     boolean[] recEomRef = {false};
     boolean[] recAutoRef = {true};
+    boolean[] recLimitedRef = {false};
+
+    TextView rDayLbl = line(recFieldsBox, t("ลงทุกวันที่", "Day of month"), 12f);
+    rDayLbl.setTextColor(0xff46534e);
+    rDayLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    rDayLbl.setPadding(0, dp(4), 0, dp(2));
 
     LinearLayout rDayRow = row();
     LinearLayout rDayStep = row();
@@ -6612,7 +6626,7 @@ public class Main extends Activity {
     rEomBtn.setPadding(dp(11), dp(8), dp(11), dp(8));
     rDayRow.addView(rEomBtn, -2, -2);
     LinearLayout.LayoutParams rdrLp = new LinearLayout.LayoutParams(-1, -2);
-    rdrLp.setMargins(0, dp(6), 0, dp(8));
+    rdrLp.setMargins(0, dp(2), 0, dp(8));
     recFieldsBox.addView(rDayRow, rdrLp);
 
     LinearLayout rModeSeg = row();
@@ -6632,13 +6646,34 @@ public class Main extends Activity {
     rModeSeg.addView(rConfBtn, new LinearLayout.LayoutParams(0, -2, 1));
     recFieldsBox.addView(rModeSeg, -1, -2);
 
+    LinearLayout rInstSeg = row();
+    rInstSeg.setPadding(dp(4), dp(4), dp(4), dp(4));
+    style(rInstSeg, 0xffeef5f2, 16, 0);
+    TextView rForeverBtn = new TextView(this);
+    rForeverBtn.setText(t("ทำซ้ำเรื่อยๆ", "Repeat forever"));
+    rForeverBtn.setTextSize(11.5f);
+    rForeverBtn.setGravity(Gravity.CENTER);
+    rForeverBtn.setPadding(dp(6), dp(7), dp(6), dp(7));
+    rInstSeg.addView(rForeverBtn, new LinearLayout.LayoutParams(0, -2, 1));
+    TextView rLimitedBtn = new TextView(this);
+    rLimitedBtn.setText(t("จำกัดจำนวนงวด", "Fixed installments"));
+    rLimitedBtn.setTextSize(11.5f);
+    rLimitedBtn.setGravity(Gravity.CENTER);
+    rLimitedBtn.setPadding(dp(6), dp(7), dp(6), dp(7));
+    rInstSeg.addView(rLimitedBtn, new LinearLayout.LayoutParams(0, -2, 1));
+    LinearLayout.LayoutParams risLp = new LinearLayout.LayoutParams(-1, -2);
+    risLp.setMargins(0, dp(8), 0, 0);
+    recFieldsBox.addView(rInstSeg, risLp);
+
     LinearLayout rInstRow = row();
+    rInstRow.setVisibility(View.GONE);
     LinearLayout.LayoutParams rirLp = new LinearLayout.LayoutParams(-1, -2);
     rirLp.setMargins(0, dp(8), 0, 0);
     LinearLayout rCurCol = new LinearLayout(this);
     rCurCol.setOrientation(LinearLayout.VERTICAL);
-    EditText rCurInstEt = field(rCurCol, t("งวดนี้ (งวดที่)", "This installment #"), "1");
+    EditText rCurInstEt = field(rCurCol, t("งวดนี้ (งวดที่)", "This installment #"), "");
     rCurInstEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+    rCurInstEt.setHint(t("เช่น 1, 13", "e.g. 1, 13"));
     LinearLayout.LayoutParams rccl = new LinearLayout.LayoutParams(0, -2, 1);
     rccl.setMargins(0, 0, dp(6), 0);
     rInstRow.addView(rCurCol, rccl);
@@ -6647,7 +6682,7 @@ public class Main extends Activity {
     rMaxCol.setOrientation(LinearLayout.VERTICAL);
     EditText rMaxInstEt = field(rMaxCol, t("จำนวนงวดทั้งหมด", "Total installments"), "");
     rMaxInstEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-    rMaxInstEt.setHint(t("เว้นว่าง=เรื่อยๆ", "Blank=forever"));
+    rMaxInstEt.setHint(t("เช่น 48", "e.g. 48"));
     LinearLayout.LayoutParams rmcl = new LinearLayout.LayoutParams(0, -2, 1);
     rmcl.setMargins(dp(6), 0, 0, 0);
     rInstRow.addView(rMaxCol, rmcl);
@@ -6675,6 +6710,14 @@ public class Main extends Activity {
           rConfBtn.setTextColor(!recAutoRef[0] ? 0xffffffff : 0xff46534e);
           rConfBtn.setTypeface(Typeface.DEFAULT, !recAutoRef[0] ? Typeface.BOLD : Typeface.NORMAL);
 
+          style(rForeverBtn, !recLimitedRef[0] ? 0xff006b5b : 0x00000000, 12, 0);
+          rForeverBtn.setTextColor(!recLimitedRef[0] ? 0xffffffff : 0xff46534e);
+          rForeverBtn.setTypeface(Typeface.DEFAULT, !recLimitedRef[0] ? Typeface.BOLD : Typeface.NORMAL);
+          style(rLimitedBtn, recLimitedRef[0] ? 0xff006b5b : 0x00000000, 12, 0);
+          rLimitedBtn.setTextColor(recLimitedRef[0] ? 0xffffffff : 0xff46534e);
+          rLimitedBtn.setTypeface(Typeface.DEFAULT, recLimitedRef[0] ? Typeface.BOLD : Typeface.NORMAL);
+          rInstRow.setVisibility(recLimitedRef[0] ? View.VISIBLE : View.GONE);
+
           LocalDate thisDay = LocalDate.now();
           try {
             thisDay = LocalDate.parse(dateIso[0]);
@@ -6685,15 +6728,17 @@ public class Main extends Activity {
           String modeTxt =
               recAutoRef[0] ? t("ลงอัตโนมัติ ", "Auto-posts ") : t("รอยืนยัน ", "Confirm on ");
           int curI = 1, maxI = 0;
-          try {
-            curI = Math.max(1, Integer.parseInt(str(rCurInstEt)));
-          } catch (Exception ignored) {
+          if (recLimitedRef[0]) {
+            try {
+              if (!str(rCurInstEt).isEmpty()) curI = Math.max(1, Integer.parseInt(str(rCurInstEt)));
+            } catch (Exception ignored) {
+            }
+            try {
+              if (!str(rMaxInstEt).isEmpty()) maxI = Math.max(0, Integer.parseInt(str(rMaxInstEt)));
+            } catch (Exception ignored) {
+            }
           }
-          try {
-            if (!str(rMaxInstEt).isEmpty()) maxI = Math.max(0, Integer.parseInt(str(rMaxInstEt)));
-          } catch (Exception ignored) {
-          }
-          if (maxI > 0) {
+          if (recLimitedRef[0] && maxI > 0) {
             if (curI >= maxI) {
               rNoteTv.setText(
                   t(
@@ -6707,6 +6752,11 @@ public class Main extends Activity {
                       "✓ This (" + curI + "/" + maxI + ") on " + shortThaiDate(thisDay)
                           + "\n• Next (" + (curI + 1) + "/" + maxI + ") " + modeTxt + shortThaiDate(nextMonthDate)));
             }
+          } else if (recLimitedRef[0]) {
+            rNoteTv.setText(
+                t(
+                    "กรอกจำนวนงวดทั้งหมด (เช่น 48) • เว้นช่องงวดนี้ว่างจะเริ่มนับเป็นงวดที่ 1",
+                    "Enter total installments (e.g. 48) • Blank starts at installment 1"));
           } else {
             rNoteTv.setText(
                 t(
@@ -6749,6 +6799,16 @@ public class Main extends Activity {
     rConfBtn.setOnClickListener(
         v -> {
           recAutoRef[0] = false;
+          updateRecShortcut.run();
+        });
+    rForeverBtn.setOnClickListener(
+        v -> {
+          recLimitedRef[0] = false;
+          updateRecShortcut.run();
+        });
+    rLimitedBtn.setOnClickListener(
+        v -> {
+          recLimitedRef[0] = true;
           updateRecShortcut.run();
         });
     android.text.TextWatcher recShortcutWatch =
@@ -7149,13 +7209,19 @@ public class Main extends Activity {
             Recurring.Rule createdRule = null;
             if (!existing && recEnableCb.isChecked() && (typeIdx[0] == 0 || typeIdx[0] == 3)) {
               int curI = 1, maxI = 0;
-              try {
-                curI = Math.max(1, Integer.parseInt(str(rCurInstEt)));
-              } catch (Exception ignored) {
-              }
-              try {
-                if (!str(rMaxInstEt).isEmpty()) maxI = Math.max(0, Integer.parseInt(str(rMaxInstEt)));
-              } catch (Exception ignored) {
+              if (recLimitedRef[0]) {
+                try {
+                  if (!str(rCurInstEt).isEmpty()) curI = Math.max(1, Integer.parseInt(str(rCurInstEt)));
+                } catch (Exception ignored) {
+                }
+                try {
+                  if (!str(rMaxInstEt).isEmpty()) maxI = Math.max(0, Integer.parseInt(str(rMaxInstEt)));
+                } catch (Exception ignored) {
+                }
+                if (maxI <= 0) {
+                  toast(t("กรอกจำนวนงวดทั้งหมด", "Enter total installments"));
+                  return;
+                }
               }
               int chosenDay = recDayRef[0];
               try {
