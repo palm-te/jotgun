@@ -653,6 +653,54 @@ public class RulesTest {
     eq(true, Recurring.isCompleted(carRule));
     eq(false, carRule.enabled);
 
+    // === v0.10.0 Receipt Camera & 3-Layer Deduplication Tests ===
+    // 1. Proportional custom-split rescaling when FX credit card statement updates amount
+    String rescaled = Group.rescaleCustomSplit("Palm=650.00,Kun=470.00", 112000L, 115840L);
+    java.util.Map<String, Long> rescaledShares = Group.parseSplitShares(115840L, rescaled);
+    eq(true, rescaledShares != null && rescaledShares.size() == 2);
+    eq(115840L, rescaledShares.get("Palm") + rescaledShares.get("Kun"));
+    // Equal split stays untouched
+    eq("Palm,Kun", Group.rescaleCustomSplit("Palm,Kun", 112000L, 115840L));
+
+    // 2. Credit card paper receipt photographed on Jan 2 vs PDF statement arriving 1-2 months later
+    //    (posting lag +4 days -> Tier 1 auto-skip; FX diff +3.4% -> Tier 2 near-match)
+    java.util.List<Rules.Statements.ExistingEntry> receiptHistory =
+        java.util.Arrays.asList(
+            new Rules.Statements.ExistingEntry(
+                "rcpt-1", "g1", "บ้าน", "2027-01-02", 117700L, "MK Restaurants", "", "บัตรเครดิต", ""),
+            new Rules.Statements.ExistingEntry(
+                "rcpt-2", "g1", "บ้าน", "2027-01-05", 112000L, "ICHIRAN TOKYO", "", "บัตรเครดิต", ""));
+    java.util.List<Rules.Statements.Item> latePdfItems =
+        java.util.Arrays.asList(
+            new Rules.Statements.Item(
+                "2027-01-06", "MK RESTAURANTS BANGKOK", 117700L, "KBank", "KBank", "", false, false, 0, 0),
+            new Rules.Statements.Item(
+                "2027-01-07", "ICHIRAN TOKYO JP", 115840L, "KBank", "KBank", "", false, false, 0, 0));
+    Rules.Statements.ReconcileSummary lateRec =
+        Rules.Statements.reconcile(latePdfItems, receiptHistory, null, null);
+    eq(2, lateRec.results.size());
+    eq(Rules.Statements.STATUS_DUPLICATE, lateRec.results.get(0).status);
+    eq(Rules.Statements.ACTION_SKIP, lateRec.results.get(0).action);
+    eq("rcpt-1", lateRec.results.get(0).matched.id);
+    eq(Rules.Statements.STATUS_NEAR_DUPLICATE, lateRec.results.get(1).status);
+    eq("rcpt-2", lateRec.results.get(1).matched.id);
+
+    // 3. Layer 1 & Layer 3 findDuplicateCandidate (same-day transfer slip vs paper receipt, self-exclusion)
+    Rules.Statements.ExistingEntry dupHit =
+        Rules.Statements.findDuplicateCandidate(
+            "2027-01-02", 117700L, "MK สุกี้", "โอนเงิน", "photo-new", receiptHistory);
+    eq(true, dupHit != null && "rcpt-1".equals(dupHit.id));
+    // Excluding self returns null
+    Rules.Statements.ExistingEntry selfExcluded =
+        Rules.Statements.findDuplicateCandidate(
+            "2027-01-02", 117700L, "MK Restaurants", "บัตรเครดิต", "rcpt-1", receiptHistory);
+    eq(true, selfExcluded == null);
+    // Different amount returns null
+    Rules.Statements.ExistingEntry diffAmt =
+        Rules.Statements.findDuplicateCandidate(
+            "2027-01-02", 99900L, "MK Restaurants", "บัตรเครดิต", "photo-new", receiptHistory);
+    eq(true, diffAmt == null);
+
     System.out.println(count + " passed");
   }
 }

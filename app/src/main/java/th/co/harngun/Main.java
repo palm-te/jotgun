@@ -1326,8 +1326,134 @@ public class Main extends Activity {
     render();
   }
 
+  File pendingReceiptFile;
+  Runnable pendingReceiptDismiss;
+
+  void launchReceiptCamera(Runnable onCapturedDismiss) {
+    try {
+      File out = ReceiptProvider.prepareCaptureFile(this);
+      Uri outUri = ReceiptProvider.uriForFile(this, out);
+      Intent intent = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+      intent.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, outUri);
+      intent.addFlags(
+          Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      List<android.content.pm.ResolveInfo> handlers =
+          getPackageManager()
+              .queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+      if (handlers == null || handlers.isEmpty()) {
+        toast(t("ไม่พบแอปกล้องในเครื่อง", "No camera app available"));
+        return;
+      }
+      for (android.content.pm.ResolveInfo ri : handlers) {
+        grantUriPermission(
+            ri.activityInfo.packageName,
+            outUri,
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      }
+      pendingReceiptFile = out;
+      pendingReceiptDismiss = onCapturedDismiss;
+      startActivityForResult(intent, 6);
+    } catch (Exception ex) {
+      toast(t("เปิดกล้องไม่สำเร็จ", "Unable to open camera"));
+    }
+  }
+
+  void processCapturedReceipt(File capFile) {
+    if (capFile == null || !capFile.exists() || capFile.length() == 0) {
+      toast(t("ไม่พบรูปที่ถ่าย กรุณาลองใหม่", "No photo captured, please try again"));
+      return;
+    }
+    boolean useAi = Gemini.isEnabled(this);
+    AlertDialog prog =
+        new AlertDialog.Builder(this)
+            .setTitle(useAi ? t("📷 กำลังอ่านใบเสร็จด้วย AI...", "📷 Reading receipt with AI...") : t("📷 กำลังประมวลผลใบเสร็จ...", "📷 Processing receipt..."))
+            .setMessage(
+                useAi
+                    ? t("กำลังดึงยอดรวม ร้านค้า วิธีจ่าย และรายการอาหาร", "Extracting total, merchant, payment method, and line items")
+                    : t("กำลังบันทึกรูปใบเสร็จ (เปิด Gemini AI ในตั้งค่าเพื่ออ่านรายการอัตโนมัติ)", "Saving receipt photo (enable Gemini AI in Settings for auto line-item extraction)"))
+            .setCancelable(false)
+            .show();
+    List<String> catsSnapshot = categories();
+    network.execute(
+        () -> {
+          String photoId = "photo-rcpt-" + UUID.randomUUID().toString().substring(0, 12);
+          JSONObject parsed = new JSONObject();
+          boolean aiOk = false;
+          String aiErr = "";
+          try {
+            Uri capUri = ReceiptProvider.uriForFile(getApplicationContext(), capFile);
+            Bitmap bmp = Photos.decode(getApplicationContext(), capUri, 1600);
+            try {
+              // Save a normalized JPEG copy under app filesDir so preview & zoom work permanently.
+              File dest = new File(getFilesDir(), photoId + ".jpg");
+              try (FileOutputStream fos = new FileOutputStream(dest)) {
+                bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos);
+              }
+              if (useAi) {
+                try {
+                  parsed = Gemini.parseReceipt(getApplicationContext(), bmp, catsSnapshot);
+                  aiOk = true;
+                } catch (Exception ex) {
+                  aiErr = ex.getMessage() == null ? "" : ex.getMessage();
+                }
+              }
+            } finally {
+              bmp.recycle();
+            }
+          } catch (Exception ex) {
+            aiErr = ex.getMessage() == null ? "" : ex.getMessage();
+          } finally {
+            capFile.delete();
+          }
+          try {
+            parsed.put("photo", photoId);
+            parsed.put("receipt", true);
+            parsed.put("source", "App");
+            if (parsed.optString("date").isEmpty()) parsed.put("date", LocalDate.now().toString());
+            slips.edit().putString(photoId, parsed.toString()).apply();
+          } catch (Exception ignored) {
+          }
+          JSONObject finalParsed = parsed;
+          boolean finalAiOk = aiOk;
+          String finalErr = aiErr;
+          runOnUiThread(
+              () -> {
+                if (prog.isShowing()) prog.dismiss();
+                render();
+                if (finalAiOk) {
+                  int itemCnt =
+                      finalParsed.optJSONArray("items") == null
+                          ? 0
+                          : finalParsed.optJSONArray("items").length();
+                  toast(
+                      itemCnt > 0
+                          ? t(
+                              "✨ AI อ่านใบเสร็จแล้ว (" + itemCnt + " รายการย่อย)",
+                              "✨ AI parsed receipt (" + itemCnt + " line items)")
+                          : t("✨ AI อ่านใบเสร็จเรียบร้อย", "✨ AI parsed receipt"));
+                } else if (useAi && !finalErr.isEmpty()) {
+                  toast(t("เรียก AI ไม่สำเร็จ กรอกข้อมูลเองได้เลย", "AI failed; fill in manually"));
+                }
+                edit(finalParsed);
+              });
+        });
+  }
+
   protected void onActivityResult(int r, int code, Intent i) {
     super.onActivityResult(r, code, i);
+    if (r == 6) {
+      File cap = pendingReceiptFile;
+      Runnable dismissPrev = pendingReceiptDismiss;
+      pendingReceiptFile = null;
+      pendingReceiptDismiss = null;
+      if (code == RESULT_OK && cap != null && cap.exists() && cap.length() > 0) {
+        if (dismissPrev != null) dismissPrev.run();
+        processCapturedReceipt(cap);
+      } else if (cap != null) {
+        cap.delete();
+      }
+      return;
+    }
     if (code != RESULT_OK || i == null || i.getData() == null) return;
     if (r == 1) scan(i.getData());
     else if (r == 3) importPdf(i.getData());
@@ -3618,9 +3744,15 @@ public class Main extends Activity {
         LinearLayout actions = row();
         chipButton(
             actions,
-            t("＋ เลือกรูป", "＋ Pick slip"),
+            t("📷 ถ่ายใบเสร็จ", "📷 Scan receipt"),
             0xff006b5b,
             0xffffffff,
+            () -> launchReceiptCamera(null));
+        chipButton(
+            actions,
+            t("＋ เลือกรูป", "＋ Pick slip"),
+            0xffe6f4ef,
+            0xff005144,
             () ->
                 startActivityForResult(
                     new Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -3967,11 +4099,22 @@ public class Main extends Activity {
           TextView emptyTv = muted(empty, t("ไม่มีสลิปรอตรวจ", "All caught up"), 13.5f);
           emptyTv.setGravity(Gravity.CENTER);
         }
+        List<Statements.ExistingEntry> savedOnlyForDup = new ArrayList<>();
+        if (!inbox.isEmpty()) {
+          for (Statements.ExistingEntry e : collectAllExistingEntries()) {
+            if (!"__slip__".equals(e.groupId)) savedOnlyForDup.add(e);
+          }
+        }
         for (JSONObject r : inbox) {
           LinearLayout c = card();
           LinearLayout head = row();
+          boolean isRcpt = r.optBoolean("receipt", false);
           String bName = bankLabel(r.optString("bank"));
-          badge(head, bName.isEmpty() ? "SLIP" : bName, 0xffefe8fb, 0xff6246b0);
+          if (isRcpt) {
+            badge(head, t("🧾 ใบเสร็จ", "🧾 Receipt"), 0xffe6f4ef, 0xff006b5b);
+          } else {
+            badge(head, bName.isEmpty() ? "SLIP" : bName, 0xffefe8fb, 0xff6246b0);
+          }
           if (r.optBoolean("ai", false))
             badge(head, "AI ✨", 0xffe6f4ef, 0xff006b5b);
           TextView dt = new TextView(this);
@@ -3983,12 +4126,12 @@ public class Main extends Activity {
           c.addView(head, -1, -2);
           LinearLayout midRow = row();
           midRow.setPadding(0, dp(6), 0, dp(4));
-          String dest = r.optString("destination");
+          String dest = r.optString("destination", r.optString("description", ""));
           TextView destTv = new TextView(this);
           destTv.setText(
               dest.isEmpty()
                   ? t("ยังไม่ระบุร้านค้า", "Add merchant")
-                  : t("จ่ายให้: ", "To: ") + dest);
+                  : (isRcpt ? dest : t("จ่ายให้: ", "To: ") + dest));
           destTv.setTextSize(14);
           destTv.setTextColor(dest.isEmpty() ? 0xff55635d : 0xff141d1a);
           destTv.setTypeface(Typeface.DEFAULT, dest.isEmpty() ? Typeface.NORMAL : Typeface.BOLD);
@@ -4000,11 +4143,40 @@ public class Main extends Activity {
           amt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
           midRow.addView(amt, -2, -2);
           c.addView(midRow, -1, -2);
+          long slipCents = 0;
+          try {
+            if (!r.optString("amount").isEmpty()) slipCents = cents(r.optString("amount"));
+          } catch (Exception ignored) {
+          }
+          Statements.ExistingEntry dupMatch =
+              slipCents > 0
+                  ? Statements.findDuplicateCandidate(
+                      r.optString("date"),
+                      slipCents,
+                      dest,
+                      r.optString("payment_method"),
+                      r.optString("photo"),
+                      savedOnlyForDup)
+                  : null;
+          if (dupMatch != null) {
+            TextView dupNote = new TextView(this);
+            dupNote.setText(
+                t(
+                    "⚠ อาจซ้ำกับที่บันทึกแล้ว: " + dupMatch.description + " (" + dupMatch.date + ")",
+                    "⚠ Possible duplicate of: " + dupMatch.description + " (" + dupMatch.date + ")"));
+            dupNote.setTextSize(11.5f);
+            dupNote.setTextColor(0xff9c4a00);
+            dupNote.setPadding(dp(10), dp(6), dp(10), dp(6));
+            style(dupNote, 0xfffff4e3, 12, 0xfff5d7a8);
+            LinearLayout.LayoutParams dnLp = new LinearLayout.LayoutParams(-1, -2);
+            dnLp.setMargins(0, dp(2), 0, dp(6));
+            c.addView(dupNote, dnLp);
+          }
           LinearLayout btnRow = row();
           tonalButton(btnRow, t("ตรวจสอบ", "Review"), () -> edit(r));
           subtleButton(
               btnRow,
-              t("ข้าม", "Skip"),
+              dupMatch != null ? t("ข้าม (ซ้ำ)", "Skip dup") : t("ข้าม", "Skip"),
               () -> {
                 String id = r.optString("photo");
                 slips.edit().putString(id, "").apply();
@@ -6085,6 +6257,7 @@ public class Main extends Activity {
 
   void edit(JSONObject r, Runnable onSaved) {
     boolean slip = r.has("photo"), existing = r.has("id");
+    boolean isReceipt = r.optBoolean("receipt", false);
     String origin = source(r.optString("source"), slip);
     Dialog dlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
     if (dlg.getWindow() != null)
@@ -6122,9 +6295,11 @@ public class Main extends Activity {
     tCol.setOrientation(LinearLayout.VERTICAL);
     TextView hTitle = new TextView(this);
     hTitle.setText(
-        slip
-            ? t("ตรวจสลิป", "Review slip")
-            : existing ? t("แก้ไขรายการ", "Edit entry") : t("เพิ่มรายการ", "Add entry"));
+        isReceipt
+            ? t("ตรวจใบเสร็จ", "Review receipt")
+            : slip
+                ? t("ตรวจสลิป", "Review slip")
+                : existing ? t("แก้ไขรายการ", "Edit entry") : t("เพิ่มรายการ", "Add entry"));
     hTitle.setTextSize(17.5f);
     hTitle.setTextColor(0xff141d1a);
     hTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -6137,14 +6312,24 @@ public class Main extends Activity {
     topBar.addView(tCol, new LinearLayout.LayoutParams(0, -2, 1));
 
     boolean[] aiParsed = {r.optBoolean("ai", false)};
-    TextView sourcePill =
-        badge(
-            topBar,
-            slip
-                ? (aiParsed[0] ? t("จากสลิป • AI ✨", "Slip • AI ✨") : t("จากสลิป", "From slip"))
-                : "Sheet".equals(origin) ? t("จากชีต", "Sheet") : t("กรอกเอง", "Manual"),
-            slip ? 0xffefe8fb : 0xffe6f4ef,
-            slip ? 0xff6246b0 : 0xff006b5b);
+    TextView sourcePill;
+    if (!slip && !existing) {
+      sourcePill =
+          badge(topBar, t("📷 ถ่ายใบเสร็จ", "📷 Scan receipt"), 0xff006b5b, 0xffffffff);
+      sourcePill.setPadding(dp(11), dp(6), dp(11), dp(6));
+      sourcePill.setOnClickListener(v -> launchReceiptCamera(dlg::dismiss));
+    } else {
+      sourcePill =
+          badge(
+              topBar,
+              isReceipt
+                  ? (aiParsed[0] ? t("ใบเสร็จ • AI ✨", "Receipt • AI ✨") : t("จากใบเสร็จ", "Receipt"))
+                  : slip
+                      ? (aiParsed[0] ? t("จากสลิป • AI ✨", "Slip • AI ✨") : t("จากสลิป", "From slip"))
+                      : "Sheet".equals(origin) ? t("จากชีต", "Sheet") : t("กรอกเอง", "Manual"),
+              isReceipt ? 0xffe6f4ef : (slip ? 0xffefe8fb : 0xffe6f4ef),
+              isReceipt ? 0xff006b5b : (slip ? 0xff6246b0 : 0xff006b5b));
+    }
     root.addView(topBar, -1, -2);
 
     ScrollView sv = new ScrollView(this);
@@ -6194,9 +6379,33 @@ public class Main extends Activity {
       }
       previewBox.setOnClickListener(v -> viewSlip(receipt));
       LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(-1, dp(220));
-      pLp.setMargins(0, 0, 0, dp(12));
+      pLp.setMargins(0, 0, 0, dp(10));
       l.addView(previewBox, pLp);
     }
+
+    if (isReceipt && r.optBoolean("is_installment", false)) {
+      TextView instWarn = new TextView(this);
+      instWarn.setText(
+          t(
+              "💡 ใบเสร็จนี้ดูเหมือนรายการผ่อนชำระ • หากตั้งใจนำเข้าค่างวดรายเดือนจากบิลบัตร PDF อยู่แล้ว ไม่ควรบันทึกยอดเต็มซ้ำที่นี่",
+              "💡 This receipt looks like an installment plan • If you plan to import monthly installments from your card PDF statement, avoid recording the full total here."));
+      instWarn.setTextSize(12);
+      instWarn.setTextColor(0xff9c4a00);
+      instWarn.setPadding(dp(12), dp(9), dp(12), dp(9));
+      style(instWarn, 0xfffff4e3, 16, 0xfff5d7a8);
+      LinearLayout.LayoutParams iwLp = new LinearLayout.LayoutParams(-1, -2);
+      iwLp.setMargins(0, 0, 0, dp(10));
+      l.addView(instWarn, iwLp);
+    }
+
+    LinearLayout dupBannerHost = new LinearLayout(this);
+    dupBannerHost.setOrientation(LinearLayout.VERTICAL);
+    dupBannerHost.setVisibility(View.GONE);
+    LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(-1, -2);
+    dbLp.setMargins(0, 0, 0, dp(10));
+    l.addView(dupBannerHost, dbLp);
+    List<Statements.ExistingEntry> existingForDupCheck =
+        (slip && !existing) ? collectAllExistingEntries() : Collections.emptyList();
 
     // === Card 1: Core Details (Target Group -> Description -> Amount -> Destination -> Category -> Date) ===
     LinearLayout coreCard = sheetCard(l);
@@ -6475,6 +6684,18 @@ public class Main extends Activity {
 
     LinearLayout sharesSec = new LinearLayout(this);
     sharesSec.setOrientation(LinearLayout.VERTICAL);
+
+    LinearLayout receiptItemsBox = new LinearLayout(this);
+    receiptItemsBox.setOrientation(LinearLayout.VERTICAL);
+    receiptItemsBox.setVisibility(View.GONE);
+    LinearLayout.LayoutParams riLp = new LinearLayout.LayoutParams(-1, -2);
+    riLp.setMargins(0, 0, 0, dp(8));
+    sharesSec.addView(receiptItemsBox, riLp);
+    JSONArray[] receiptItemsRef = {r.optJSONArray("items")};
+    int[][] receiptItemAssignRef = {null};
+    String[] receiptScRef = {r.optString("service_charge", "")};
+    String[] receiptVatRef = {r.optString("vat", "")};
+
     long initialAmtCents = 0;
     try {
       initialAmtCents = cents(str(amount));
@@ -6516,7 +6737,9 @@ public class Main extends Activity {
     TextView methLbl = line(payCard, t("จ่ายด้วย", "Paid via"), 12.5f);
     methLbl.setTextColor(0xff46534e);
     methLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-    String[] selectedMethod = {r.optString("payment_method", slip ? "โอนเงิน" : "")};
+    String[] selectedMethod = {
+      r.optString("payment_method", (slip && !isReceipt) ? "โอนเงิน" : "")
+    };
     String[] priorMethod = {selectedMethod[0]};
     FlowLayout methodChips = new FlowLayout(this);
     methodChips.setPadding(0, dp(2), 0, dp(6));
@@ -7019,6 +7242,267 @@ public class Main extends Activity {
           updateAmounts.run();
         };
 
+    Runnable[] renderReceiptItems = {null};
+    renderReceiptItems[0] =
+        () -> {
+          receiptItemsBox.removeAllViews();
+          JSONArray itemsArr = receiptItemsRef[0];
+          if (itemsArr == null || itemsArr.length() == 0 || ids.size() < 2) {
+            receiptItemsBox.setVisibility(View.GONE);
+            return;
+          }
+          if (receiptItemAssignRef[0] == null || receiptItemAssignRef[0].length != itemsArr.length()) {
+            receiptItemAssignRef[0] = new int[itemsArr.length()];
+          }
+          int[] assigns = receiptItemAssignRef[0];
+          receiptItemsBox.setVisibility(View.VISIBLE);
+          style(receiptItemsBox, 0xfff5fbf8, 16, 0xffcdeee4);
+          receiptItemsBox.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+          LinearLayout hdrR = row();
+          TextView hdrT = new TextView(this);
+          hdrT.setText(
+              t(
+                  "✨ รายการจากใบเสร็จ (" + itemsArr.length() + ") • แตะชื่อเพื่อแยกรายคน",
+                  "✨ Receipt items (" + itemsArr.length() + ") • Tap to assign"));
+          hdrT.setTextSize(12);
+          hdrT.setTextColor(0xff005144);
+          hdrT.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          hdrR.addView(hdrT, new LinearLayout.LayoutParams(0, -2, 1));
+          receiptItemsBox.addView(hdrR, -1, -2);
+
+          if (!receiptScRef[0].isEmpty() || !receiptVatRef[0].isEmpty()) {
+            StringBuilder svInfo = new StringBuilder();
+            if (!receiptScRef[0].isEmpty()) svInfo.append("SC ฿").append(receiptScRef[0]);
+            if (!receiptVatRef[0].isEmpty()) {
+              if (svInfo.length() > 0) svInfo.append(" • ");
+              svInfo.append("VAT ฿").append(receiptVatRef[0]);
+            }
+            TextView svTv = muted(receiptItemsBox, svInfo.toString() + t(" (เฉลี่ยตามสัดส่วนอัตโนมัติ)", " (auto-prorated)"), 11);
+            svTv.setPadding(0, dp(2), 0, dp(4));
+          }
+
+          int[] memberBgs = {0xffe6f4ef, 0xffefe8fb, 0xfffff3e0, 0xffe8f0fe, 0xfffce8ec, 0xffe0f2f1};
+          int[] memberFgs = {0xff006b5b, 0xff6246b0, 0xffb25000, 0xff1a56db, 0xffad1457, 0xff00695c};
+
+          for (int k = 0; k < itemsArr.length(); k++) {
+            JSONObject itObj = itemsArr.optJSONObject(k);
+            if (itObj == null) continue;
+            int itemIdx = k;
+            String itemName = itObj.optString("name");
+            long itemCents = itObj.optLong("cents", 0);
+            if (itemCents <= 0) {
+              try {
+                itemCents = cents(itObj.optString("amount"));
+              } catch (Exception ignored) {
+              }
+            }
+            int assigned = assigns[itemIdx];
+            if (assigned > ids.size()) assigned = 0;
+
+            LinearLayout itemRow = row();
+            itemRow.setPadding(0, dp(4), 0, dp(4));
+            TextView nmTv = new TextView(this);
+            nmTv.setText(itemName);
+            nmTv.setTextSize(12.5f);
+            nmTv.setTextColor(0xff141d1a);
+            nmTv.setSingleLine();
+            nmTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            itemRow.addView(nmTv, new LinearLayout.LayoutParams(0, -2, 1));
+
+            TextView prTv = new TextView(this);
+            prTv.setText(baht(itemCents));
+            prTv.setTextSize(12.5f);
+            prTv.setTextColor(0xff3b4b45);
+            prTv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            prTv.setPadding(dp(6), 0, dp(8), 0);
+            itemRow.addView(prTv, -2, -2);
+
+            String pillTxt = assigned == 0 ? t("หารกัน", "Shared") : ids.get(assigned - 1);
+            int pBg = memberBgs[assigned % memberBgs.length];
+            int pFg = memberFgs[assigned % memberFgs.length];
+            TextView whoPill = badge(itemRow, pillTxt + " ▾", pBg, pFg);
+            whoPill.setOnClickListener(
+                v -> {
+                  assigns[itemIdx] = (assigns[itemIdx] + 1) % (ids.size() + 1);
+                  Map<String, Long> personalMap = new LinkedHashMap<>();
+                  for (int j = 0; j < itemsArr.length(); j++) {
+                    int a = assigns[j];
+                    if (a >= 1 && a <= ids.size()) {
+                      JSONObject jo = itemsArr.optJSONObject(j);
+                      if (jo == null) continue;
+                      long ic = jo.optLong("cents", 0);
+                      if (ic <= 0) {
+                        try {
+                          ic = cents(jo.optString("amount"));
+                        } catch (Exception ignored) {
+                        }
+                      }
+                      if (ic > 0) {
+                        String mem = ids.get(a - 1);
+                        personalMap.put(mem, personalMap.getOrDefault(mem, 0L) + ic);
+                      }
+                    }
+                  }
+                  splitCtrl.applyReceiptItems(personalMap);
+                  renderReceiptItems[0].run();
+                });
+            receiptItemsBox.addView(itemRow, -1, -2);
+          }
+
+          LinearLayout footRow = row();
+          footRow.setPadding(0, dp(4), 0, 0);
+          TextView copyNoteBtn =
+              badge(footRow, t("📝 ใส่รายการในโน้ต", "📝 Copy items to note"), 0xffffffff, 0xff005144);
+          copyNoteBtn.setOnClickListener(
+              v -> {
+                StringBuilder sb = new StringBuilder();
+                for (int j = 0; j < itemsArr.length(); j++) {
+                  JSONObject jo = itemsArr.optJSONObject(j);
+                  if (jo == null) continue;
+                  if (sb.length() > 0) sb.append(", ");
+                  sb.append(jo.optString("name")).append(" ").append(jo.optString("amount"));
+                }
+                String curN = str(note);
+                String addN = sb.toString();
+                if (!addN.isEmpty()) {
+                  note.setText(curN.isEmpty() ? addN : curN + "\n" + addN);
+                  toast(t("คัดลอกรายการลงหมายเหตุแล้ว", "Items copied to note"));
+                }
+              });
+          receiptItemsBox.addView(footRow, -1, -2);
+        };
+
+    Runnable refreshDupBanner =
+        () -> {
+          dupBannerHost.removeAllViews();
+          if (!slip || existing || existingForDupCheck.isEmpty()) {
+            dupBannerHost.setVisibility(View.GONE);
+            return;
+          }
+          long curAmtCents = 0;
+          try {
+            if (!str(amount).isEmpty()) curAmtCents = cents(str(amount));
+          } catch (Exception ignored) {
+          }
+          if (curAmtCents <= 0) {
+            dupBannerHost.setVisibility(View.GONE);
+            return;
+          }
+          final long finalAmtCents = curAmtCents;
+          Statements.ExistingEntry match =
+              Statements.findDuplicateCandidate(
+                  dateIso[0],
+                  finalAmtCents,
+                  str(title),
+                  selectedMethod[0],
+                  r.optString("photo"),
+                  existingForDupCheck);
+          if (match == null) {
+            dupBannerHost.setVisibility(View.GONE);
+            return;
+          }
+          dupBannerHost.setVisibility(View.VISIBLE);
+          style(dupBannerHost, 0xfffff4e3, 18, 0xfff5d7a8);
+          dupBannerHost.setPadding(dp(12), dp(10), dp(12), dp(10));
+          TextView dHdr = new TextView(this);
+          dHdr.setText(
+              "__slip__".equals(match.groupId)
+                  ? t("⚠ พบสลิปยอดเท่ากันในคิวรอตรวจ", "⚠ Matching slip found in queue")
+                  : t("⚠ พบรายการยอดเท่ากันที่บันทึกไว้แล้ว", "⚠ Matching saved entry found"));
+          dHdr.setTextSize(12.5f);
+          dHdr.setTextColor(0xff9c4a00);
+          dHdr.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          dupBannerHost.addView(dHdr, -1, -2);
+
+          TextView dSub = new TextView(this);
+          dSub.setText(
+              match.description
+                  + " • "
+                  + baht(match.cents)
+                  + " • "
+                  + match.date
+                  + " ["
+                  + match.groupName
+                  + "]");
+          dSub.setTextSize(11.5f);
+          dSub.setTextColor(0xff6b4a1f);
+          dSub.setPadding(0, dp(2), 0, dp(6));
+          dupBannerHost.addView(dSub, -1, -2);
+
+          LinearLayout actRow = row();
+          chipButton(
+              actRow,
+              t("✕ ข้าม (ซ้ำ)", "✕ Skip dup"),
+              0xffffffff,
+              0xff9c4a00,
+              () -> {
+                String pid = r.optString("photo");
+                slips.edit().putString(pid, "").apply();
+                new File(getFilesDir(), pid + ".jpg").delete();
+                dlg.dismiss();
+                render();
+                toast(t("ข้ามรายการซ้ำแล้ว", "Duplicate skipped"));
+              });
+          if (!"__slip__".equals(match.groupId)) {
+            chipButton(
+                actRow,
+                t("🔗 รวมเข้าตัวเดิม", "🔗 Merge into existing"),
+                0xff006b5b,
+                0xffffffff,
+                () -> {
+                  try {
+                    SharedPreferences gp = Groups.prefs(this, match.groupId);
+                    JSONObject existObj = null;
+                    String outRaw = gp.getString("out-" + match.id, "");
+                    if (!outRaw.isEmpty()) existObj = new JSONObject(outRaw);
+                    if (existObj == null) {
+                      JSONArray cache = new JSONArray(gp.getString("cache", "[]"));
+                      for (int ci = 0; ci < cache.length(); ci++) {
+                        JSONObject cj = cache.getJSONObject(ci);
+                        if (match.id.equals(cj.optString("id"))) {
+                          existObj = cj;
+                          break;
+                        }
+                      }
+                    }
+                    if (existObj == null) {
+                      toast(t("ไม่พบรายการเดิม", "Original entry not found"));
+                      return;
+                    }
+                    String[] splitErr = {""};
+                    String mergedSplit =
+                        typeIdx[0] == 0
+                            ? splitCtrl.buildSplitOrError(finalAmtCents, splitErr)
+                            : "";
+                    if (!mergedSplit.isEmpty() && Group.isCustomSplit(mergedSplit)) {
+                      existObj.put("split", mergedSplit);
+                    }
+                    if (!str(note).isEmpty()) {
+                      String oldNote = existObj.optString("note", "");
+                      existObj.put("note", oldNote.isEmpty() ? str(note) : oldNote + " | " + str(note));
+                    }
+                    existObj.put("change", UUID.randomUUID().toString());
+                    SharedPreferences.Editor ged = gp.edit();
+                    ged.putString("out-" + match.id, existObj.toString());
+                    String pid = r.optString("photo");
+                    if (!pid.isEmpty()) {
+                      ged.putString("receipt-" + match.id, pid);
+                      slips.edit().putString(pid, "").apply();
+                    }
+                    ged.apply();
+                    dlg.dismiss();
+                    render();
+                    if (match.groupId.equals(Groups.activeId(this))) sync();
+                    toast(t("รวมรายละเอียดใบเสร็จเข้าตัวเดิมแล้ว", "Merged receipt into existing entry"));
+                  } catch (Exception ex) {
+                    toast(t("รวมรายการไม่สำเร็จ", "Failed to merge"));
+                  }
+                });
+          }
+          dupBannerHost.addView(actRow, -1, -2);
+        };
+
     amount.addTextChangedListener(
         new android.text.TextWatcher() {
           public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -7027,6 +7511,7 @@ public class Main extends Activity {
 
           public void afterTextChanged(android.text.Editable s) {
             updateAmounts.run();
+            refreshDupBanner.run();
           }
         });
 
@@ -7046,7 +7531,10 @@ public class Main extends Activity {
                             1600);
                     JSONObject ai;
                     try {
-                      ai = Gemini.parseSlip(getApplicationContext(), bmp, catsSnapshot);
+                      ai =
+                          isReceipt
+                              ? Gemini.parseReceipt(getApplicationContext(), bmp, catsSnapshot)
+                              : Gemini.parseSlip(getApplicationContext(), bmp, catsSnapshot);
                     } finally {
                       bmp.recycle();
                     }
@@ -7071,6 +7559,10 @@ public class Main extends Activity {
                             int bPos = Arrays.asList(banks).indexOf(ai.optString("bank"));
                             if (bPos >= 0) bank.setSelection(bPos);
                           }
+                          if (!ai.optString("payment_method").isEmpty()) {
+                            selectedMethod[0] = ai.optString("payment_method");
+                            priorMethod[0] = selectedMethod[0];
+                          }
                           if (!ai.optString("category").isEmpty()
                               && choices.contains(ai.optString("category"))) {
                             selectedCat[0] = ai.optString("category");
@@ -7078,9 +7570,24 @@ public class Main extends Activity {
                             catHint.setVisibility(View.VISIBLE);
                             renderCatChips[0].run();
                           }
+                          if (isReceipt) {
+                            receiptItemsRef[0] = ai.optJSONArray("items");
+                            receiptItemAssignRef[0] = null;
+                            receiptScRef[0] = ai.optString("service_charge", "");
+                            receiptVatRef[0] = ai.optString("vat", "");
+                            renderReceiptItems[0].run();
+                          }
                           aiParsed[0] = true;
-                          sourcePill.setText(t("จากสลิป • AI ✨", "Slip • AI ✨"));
-                          toast(t("✨ AI อ่านสลิปเรียบร้อย", "✨ AI parsed slip"));
+                          sourcePill.setText(
+                              isReceipt
+                                  ? t("ใบเสร็จ • AI ✨", "Receipt • AI ✨")
+                                  : t("จากสลิป • AI ✨", "Slip • AI ✨"));
+                          refreshForm[0].run();
+                          refreshDupBanner.run();
+                          toast(
+                              isReceipt
+                                  ? t("✨ AI อ่านใบเสร็จเรียบร้อย", "✨ AI parsed receipt")
+                                  : t("✨ AI อ่านสลิปเรียบร้อย", "✨ AI parsed slip"));
                         });
                   } catch (Exception ex) {
                     String err = ex.getMessage() == null ? "" : " (" + ex.getMessage() + ")";
@@ -7097,6 +7604,8 @@ public class Main extends Activity {
     }
 
     refreshForm[0].run();
+    renderReceiptItems[0].run();
+    refreshDupBanner.run();
     dlg.setContentView(root);
     dlg.show();
 
@@ -9742,7 +10251,24 @@ public class Main extends Activity {
     }
     if (target == null) return false;
     try {
-      if (newAmount != null && !newAmount.isEmpty()) target.put("amount", newAmount);
+      if (newAmount != null && !newAmount.isEmpty()) {
+        String oldSplit = target.optString("split");
+        if (Group.isCustomSplit(oldSplit)) {
+          long oldC = 0, newC = 0;
+          try {
+            oldC = cents(target.optString("amount"));
+          } catch (Exception ignored) {
+          }
+          try {
+            newC = cents(newAmount);
+          } catch (Exception ignored) {
+          }
+          if (newC > 0) {
+            target.put("split", Group.rescaleCustomSplit(oldSplit, oldC, newC));
+          }
+        }
+        target.put("amount", newAmount);
+      }
       if (voidEntry) target.put("status", "void");
       target.put("change", UUID.randomUUID().toString());
       return gp.edit().putString("out-" + entryId, target.toString()).commit();
@@ -9851,6 +10377,33 @@ public class Main extends Activity {
         }
       }
       if (selected.isEmpty()) selected.addAll(roster);
+      rebuildAll();
+    }
+
+    void applyReceiptItems(Map<String, Long> personalCentsByMember) {
+      if (roster.size() < 2) return;
+      if (selected.size() < 2) {
+        selected.clear();
+        selected.addAll(roster);
+      }
+      boolean anyPersonal = false;
+      itemInputs.clear();
+      for (String m : roster) {
+        long c = personalCentsByMember.getOrDefault(m, 0L);
+        if (c > 0) {
+          anyPersonal = true;
+          selected.add(m);
+          itemInputs.put(m, fmtPlain(c));
+        } else {
+          itemInputs.put(m, "");
+        }
+      }
+      if (anyPersonal) {
+        mode = MODE_SHARED;
+        sharedProportional = true;
+      } else {
+        mode = MODE_EQUAL;
+      }
       rebuildAll();
     }
 

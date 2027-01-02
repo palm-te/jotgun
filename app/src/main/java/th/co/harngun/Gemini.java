@@ -122,6 +122,80 @@ class Gemini {
     throw lastErr != null ? lastErr : new IOException("API failed");
   }
 
+  static JSONObject parseReceipt(Context c, Bitmap bmp, List<String> categories) throws Exception {
+    String key = loadKey(c);
+    if (key.isEmpty()) throw new IOException("No API key");
+    Bitmap scaled = scaleDown(bmp, 1400);
+    byte[] jpeg;
+    try {
+      ByteArrayOutputStream baos = new ByteArrayOutputStream();
+      if (!scaled.compress(Bitmap.CompressFormat.JPEG, 84, baos)) throw new IOException();
+      jpeg = baos.toByteArray();
+    } finally {
+      if (scaled != bmp) scaled.recycle();
+    }
+    String b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP);
+    String bankList = String.join(", ", Arrays.copyOfRange(Rules.banks, 1, Rules.banks.length));
+    String methodList = String.join(", ", Arrays.copyOfRange(Rules.methods, 1, Rules.methods.length));
+    String catList = categories == null || categories.isEmpty() ? "" : String.join(", ", categories);
+    String prompt =
+        "Extract receipt details AND itemized line items from this Thai/English paper receipt or POS bill photo, and return ONLY a JSON object with keys:\n"
+            + "- amount: grand total paid (ยอดสุทธิ / Grand Total / Net Total, NOT cash tendered or change) as 2-decimal string like \"1177.00\" or \"\"\n"
+            + "- date: Gregorian YYYY-MM-DD (convert Buddhist Era years by subtracting 543) or \"\"\n"
+            + "- merchant: clean restaurant/store name without branch address noise, or \"\"\n"
+            + "- description: short expense title (usually the store/restaurant name), or \"\"\n"
+            + "- payment_method: pick best match from ["
+            + methodList
+            + "] (VISA/Mastercard/JCB/Credit -> \"บัตรเครดิต\", Debit -> \"บัตรเดบิต\", Cash/เงินสด -> \"เงินสด\", PromptPay/QR/Transfer -> \"โอนเงิน\", TrueMoney/Rabbit/e-Wallet -> \"กระเป๋าเงินดิจิทัล\") or \"\"\n"
+            + "- bank: issuing Thai bank if printed on a card slip, one of ["
+            + bankList
+            + "] or \"\"\n"
+            + "- category: pick best match from ["
+            + catList
+            + "] or \"\"\n"
+            + "- service_charge: service charge amount as 2-decimal string or \"\"\n"
+            + "- vat: VAT / tax amount as 2-decimal string or \"\"\n"
+            + "- is_installment: boolean (true ONLY if receipt explicitly states 0% or monthly installment plan ผ่อนชำระ)\n"
+            + "- items: array of purchased line items (max 25), each {\"name\": string, \"amount\": \"120.00\"}. "
+            + "Include quantity in name if > 1 (e.g. \"ชาเขียว x2\"). Exclude subtotal, discount summary, service charge, VAT, grand total, cash tendered, and change rows.";
+
+    JSONObject body =
+        new JSONObject()
+            .put(
+                "contents",
+                new JSONArray()
+                    .put(
+                        new JSONObject()
+                            .put(
+                                "parts",
+                                new JSONArray()
+                                    .put(new JSONObject().put("text", prompt))
+                                    .put(
+                                        new JSONObject()
+                                            .put(
+                                                "inlineData",
+                                                new JSONObject()
+                                                    .put("mimeType", "image/jpeg")
+                                                    .put("data", b64))))))
+            .put(
+                "generationConfig",
+                new JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("temperature", 0));
+
+    Exception lastErr = null;
+    for (String model : MODELS) {
+      try {
+        return sanitizeReceipt(callRawJson(model, key, body, 30000), categories);
+      } catch (Exception e) {
+        lastErr = e;
+        String msg = e.getMessage() == null ? "" : e.getMessage();
+        if (msg.startsWith("HTTP 401") || msg.startsWith("HTTP 403")) throw e;
+      }
+    }
+    throw lastErr != null ? lastErr : new IOException("API failed");
+  }
+
   static final class StatementResult {
     final String issuer;
     final List<Statements.Item> items;
@@ -605,5 +679,69 @@ class Gemini {
         .put("description", desc)
         .put("category", cat)
         .put("ai", true);
+  }
+
+  private static JSONObject sanitizeReceipt(JSONObject raw, List<String> categories)
+      throws Exception {
+    JSONObject base = sanitize(raw, categories);
+    String merchant = raw.optString("merchant", "").trim();
+    if (merchant.length() > 120) merchant = merchant.substring(0, 120).trim();
+    if (!merchant.isEmpty()) {
+      if (base.optString("destination").isEmpty()) base.put("destination", merchant);
+      if (base.optString("description").isEmpty()) base.put("description", merchant);
+    } else if (!base.optString("description").isEmpty()
+        && base.optString("destination").isEmpty()) {
+      base.put("destination", base.optString("description"));
+    }
+
+    String method = "";
+    String rawMethod = raw.optString("payment_method", "").trim();
+    for (String m : Rules.methods) {
+      if (!m.isEmpty() && m.equalsIgnoreCase(rawMethod)) {
+        method = m;
+        break;
+      }
+    }
+    if (method.isEmpty() && !rawMethod.isEmpty()) {
+      String lo = rawMethod.toLowerCase(Locale.US);
+      if (lo.contains("credit") || lo.contains("visa") || lo.contains("master") || lo.contains("jcb"))
+        method = "บัตรเครดิต";
+      else if (lo.contains("debit")) method = "บัตรเดบิต";
+      else if (lo.contains("cash") || lo.contains("เงินสด")) method = "เงินสด";
+      else if (lo.contains("transfer") || lo.contains("promptpay") || lo.contains("qr") || lo.contains("โอน"))
+        method = "โอนเงิน";
+      else if (lo.contains("wallet") || lo.contains("truemoney") || lo.contains("rabbit"))
+        method = "กระเป๋าเงินดิจิทัล";
+    }
+    base.put("payment_method", method);
+
+    long scCents = parseOptCents(raw, "service_charge");
+    long vatCents = parseOptCents(raw, "vat");
+    base.put("service_charge", scCents > 0 ? fmtBahtPlain(scCents) : "");
+    base.put("vat", vatCents > 0 ? fmtBahtPlain(vatCents) : "");
+    base.put("is_installment", raw.optBoolean("is_installment", false));
+    base.put("receipt", true);
+
+    JSONArray cleanItems = new JSONArray();
+    JSONArray rawItems = raw.optJSONArray("items");
+    if (rawItems != null) {
+      int cap = Math.min(rawItems.length(), 25);
+      for (int i = 0; i < cap; i++) {
+        JSONObject it = rawItems.optJSONObject(i);
+        if (it == null) continue;
+        String nm = it.optString("name", "").trim();
+        if (nm.isEmpty()) continue;
+        if (nm.length() > 80) nm = nm.substring(0, 80).trim();
+        long ic = parseOptCents(it, "amount");
+        if (ic <= 0) continue;
+        cleanItems.put(
+            new JSONObject()
+                .put("name", nm)
+                .put("amount", fmtBahtPlain(ic))
+                .put("cents", ic));
+      }
+    }
+    base.put("items", cleanItems);
+    return base;
   }
 }

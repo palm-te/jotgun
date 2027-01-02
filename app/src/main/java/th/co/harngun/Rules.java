@@ -1910,7 +1910,8 @@ public class Rules {
         }
       }
 
-      // Tier 1: Exact 1-to-1 Duplicate (exact amount + compatible bank + ±3 days).
+      // Tier 1: Exact 1-to-1 Duplicate (exact amount + compatible bank + ±5 days for posting lag,
+      // even when the PDF statement arrives 1-2 months after the paper receipt).
       int exactIdx = -1;
       double exactScore = -1;
       for (int j = 0; j < safeExisting.size(); j++) {
@@ -1919,11 +1920,11 @@ public class Rules {
         if (e.cents != it.cents) continue;
         if (!banksCompatible(it.bank, e.bank)) continue;
         long absDays = Math.abs(daysBetween(e.date, it.date));
-        if (absDays > 3) continue;
+        if (absDays > 5) continue;
         double sim = merchantSimilarity(it.description, e.description);
         boolean cardMethod = "บัตรเครดิต".equals(e.paymentMethod) || e.paymentMethod.isEmpty();
-        // If same day & exact amount on credit card, even abbreviated merchant names match.
-        if (sim >= 0.35 || (cardMethod && absDays <= 1)) {
+        // Exact amount within ±2 days on credit card matches even when receipt is Thai and PDF is English.
+        if (sim >= 0.30 || (cardMethod && absDays <= 2)) {
           double score = sim * 10.0 - absDays + (cardMethod ? 2.0 : 0.0);
           if (score > exactScore) {
             exactScore = score;
@@ -2010,6 +2011,43 @@ public class Rules {
     }
 
     return summary;
+  }
+
+  /**
+   * Layer 1 & Layer 3 Deduplication: finds the closest existing entry or pending slip
+   * matching a receipt or slip by exact amount within ±3 days (or ±5 days for credit cards).
+   */
+  static ExistingEntry findDuplicateCandidate(
+      String dateIso,
+      long amountCents,
+      String description,
+      String paymentMethod,
+      String excludeId,
+      List<ExistingEntry> existing) {
+    if (amountCents <= 0 || dateIso == null || dateIso.isEmpty() || existing == null) return null;
+    boolean isCard = "บัตรเครดิต".equals(paymentMethod);
+    long maxDays = isCard ? 5 : 3;
+    ExistingEntry best = null;
+    double bestScore = -1e9;
+    for (ExistingEntry e : existing) {
+      if (e == null || e.cents != amountCents) continue;
+      if (excludeId != null && !excludeId.isEmpty() && excludeId.equals(e.id)) continue;
+      long absDays = Math.abs(daysBetween(e.date, dateIso));
+      if (absDays > maxDays) continue;
+      double sim =
+          (description == null || description.isEmpty() || e.description == null || e.description.isEmpty())
+              ? 0.0
+              : merchantSimilarity(description, e.description);
+      // Same-day exact amount always flags; multi-day requires either card method or merchant similarity.
+      if (absDays == 0 || sim >= 0.30 || (absDays <= 2 && (isCard || "บัตรเครดิต".equals(e.paymentMethod)))) {
+        double score = sim * 10.0 - absDays * 2.0 + ("__slip__".equals(e.groupId) ? 0.5 : 1.0);
+        if (score > bestScore) {
+          bestScore = score;
+          best = e;
+        }
+      }
+    }
+    return best;
   }
 
   private static String formatBaht(long cents) {
