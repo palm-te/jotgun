@@ -7430,7 +7430,7 @@ public class Main extends Activity {
           dSub.setPadding(0, dp(2), 0, dp(6));
           dupBannerHost.addView(dSub, -1, -2);
 
-          FlowLayout actRow = new FlowLayout(this);
+          LinearLayout actRow = row();
           chipButton(
               actRow,
               t("✕ ข้าม (ซ้ำ)", "✕ Skip dup"),
