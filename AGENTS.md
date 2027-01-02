@@ -8,7 +8,10 @@ Project context and guardrails for AI agents working on `palm-te/jotgun` (from D
 
 ## Codebase Map
 
-- `app/src/main/java/th/co/harngun/Main.java` — Single-Activity UI (Overview, Slips, Entries, Settings, entry/slip review dialog).
+- `app/src/main/java/th/co/harngun/Main.java` — Activity lifecycle, navigation, shared state and screen composition. All classes below live in the same Java package.
+- Screens live in `DashboardScreen`, `SlipScreen`, `TransactionsScreen` and `SettingsScreen`. Shared views and formatting live in `MaterialComponents`, `AppTheme` and `DisplayFormats`.
+- Entry review uses `TransactionEditor` and `SplitController`. See also `SlipScanner`, `CategoryManager`, `MemberManager`, `CreditCardManager`, `CreditCardScreen`, `PdfItemEditor`, `RecurringManager` and `RecurringScreen`.
+- `GoogleSheetsSync` coordinates foreground sync, `LedgerRepository` merges cached and pending entries, and `BackupRecovery` handles recovery and rollover prompts.
 - `app/src/main/java/th/co/harngun/I18n.java` — Thai/English localization helper (`t(th, en)`), default `"th"`, persisted in `SharedPreferences("mode")` under key `"lang"`.
 - `app/src/main/java/th/co/harngun/Photos.java` — MediaStore & SAF folder slip scanning + Tesseract OCR.
 - `app/src/main/java/th/co/harngun/Rules.java` — Regex parsers for Thai banks, amounts, dates, and destinations (pure Java).
@@ -30,7 +33,7 @@ Project context and guardrails for AI agents working on `palm-te/jotgun` (from D
    - Never match localized UI strings in control logic (e.g. compare against helper constants like `Sync.joinExpired()`, not hardcoded Thai prefixes).
 3. **Keep core logic pure Java:**
    - Do not add `android.*` imports to `Group.java`, `Rules.java`, or `I18n.java` so `tests/RulesTest.java` stays runnable with plain `javac`/`java`.
-4. **Slip / Entry form layout (`Main.edit`):**
+4. **Slip / Entry form layout (`TransactionEditor.edit`):**
    - Keep slip image preview at `220dp` and keep high-frequency fields at the top: `Description → Amount → Destination → Category → Date → Type/Payer/Split → Payment method/Bank → Note`, so category auto-suggestion from `Destination` is immediately visible without scrolling past split checkboxes.
 5. **Signing key & secrets:**
    - Never commit decrypted `.keystore`/`.jks` files or the recovery password.

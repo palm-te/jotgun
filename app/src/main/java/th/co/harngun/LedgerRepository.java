@@ -25,8 +25,11 @@ final class LedgerRepository {
   }
 
   Map<String, JSONObject> snapshot() throws JSONException {
+    return index(new JSONArray(prefs.getString("cache", "[]")));
+  }
+
+  private static Map<String, JSONObject> index(JSONArray rows) throws JSONException {
     Map<String, JSONObject> index = new LinkedHashMap<>();
-    JSONArray rows = new JSONArray(prefs.getString("cache", "[]"));
     for (int i = 0; i < rows.length(); i++) {
       JSONObject row = rows.getJSONObject(i);
       index.put(row.getString("id"), row);
@@ -34,12 +37,34 @@ final class LedgerRepository {
     return index;
   }
 
+  // Keep the original Sheet rows for conflict review. Recurring entries may be added
+  // to the merged index during rendering, without changing the original array.
+  static final class ViewData {
+    final JSONArray cache;
+    final Map<String, JSONObject> entries;
+    final int pending;
+
+    ViewData(JSONArray cache, Map<String, JSONObject> entries, int pending) {
+      this.cache = cache;
+      this.entries = entries;
+      this.pending = pending;
+    }
+  }
+
+  ViewData readView() throws JSONException {
+    JSONArray cache = new JSONArray(prefs.getString("cache", "[]"));
+    Map<String, JSONObject> entries = index(cache);
+    int pending = 0;
+    for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+      if (!e.getKey().startsWith("out-")) continue;
+      entries.put(e.getKey().substring(4), new JSONObject((String) e.getValue()));
+      pending++;
+    }
+    return new ViewData(cache, entries, pending);
+  }
+
   Collection<JSONObject> visible() throws JSONException {
-    Map<String, JSONObject> index = snapshot();
-    for (Map.Entry<String, ?> e : prefs.getAll().entrySet())
-      if (e.getKey().startsWith("out-"))
-        index.put(e.getKey().substring(4), new JSONObject((String) e.getValue()));
-    return index.values();
+    return readView().entries.values();
   }
 
   JSONObject fetch() throws Exception {
