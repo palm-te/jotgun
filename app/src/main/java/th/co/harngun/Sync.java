@@ -59,6 +59,7 @@ class Sync {
                 q.put("schema", 4)
                     .put("supportsTransfer", true)
                     .put("supportsIncome", true)
+                    .put("opening", true)
                     .put("member", member)
                     .put("token", token)
                     .toString()
@@ -241,7 +242,8 @@ class Sync {
     String localId = hubGroup.isEmpty() ? "shared" : hubGroup;
     String prefName = hubGroup.isEmpty() ? "shared" : "grp_" + hubGroup;
     SharedPreferences gp = c.getSharedPreferences(prefName, 0);
-    if (hubGroup.isEmpty() && !gp.getString("sheet", list.getString("id")).equals(list.getString("id")))
+    if ((hubGroup.isEmpty() || hasPending(gp))
+        && !gp.getString("sheet", list.getString("id")).equals(list.getString("id")))
       return I18n.t(
           "เครื่องนี้เชื่อมกับชีตอื่นแล้ว", "This device is already linked to another sheet");
     gp.edit()
@@ -292,7 +294,8 @@ class Sync {
                 .put("ownerName", ownerName)
                 .put("folderId", folderId));
     if (!res.optBoolean("ok"))
-      return I18n.t("สร้างกลุ่มไม่สำเร็จ ตรวจสิทธิ์ Hub", "Failed to create group. Check Hub access.");
+      return I18n.t(
+          "สร้างกลุ่มไม่สำเร็จ ตรวจสิทธิ์ Hub", "Failed to create group. Check Hub access.");
     JSONObject g = res.getJSONObject("group");
     String gid = g.getString("id");
     String prefName = "grp_" + gid;
@@ -309,11 +312,29 @@ class Sync {
         .commit();
     Groups.upsert(c, gid, g.getString("name"), prefName);
     Groups.setActive(c, gid);
-    return I18n.t("สร้างกลุ่ม \"" + g.getString("name") + "\" แล้ว • ", "Created \"" + g.getString("name") + "\" • ")
+    return I18n.t(
+            "สร้างกลุ่ม \"" + g.getString("name") + "\" แล้ว • ",
+            "Created \"" + g.getString("name") + "\" • ")
         + run(gp);
   }
 
-  static String rollover(SharedPreferences p, String newName, boolean carryForward) throws Exception {
+  static boolean hasPending(SharedPreferences p) {
+    for (String key : p.getAll().keySet())
+      if (key.startsWith("out-") || key.startsWith("conflict-")) return true;
+    return p.contains("recoveryJob");
+  }
+
+  static JSONObject send(SharedPreferences p, JSONObject request) throws Exception {
+    return call(
+        p.getString("url", ""),
+        secret(p.getString("key", ""), false),
+        "",
+        withGroup(p, request.put("id", p.getString("sheet", ""))));
+  }
+
+  static String rollover(SharedPreferences p, String newName, boolean carryForward, String revision)
+      throws Exception {
+    if (hasPending(p)) return I18n.t("จัดการรายการค้างก่อนปิดรอบ", "Resolve pending items first");
     String url = p.getString("url", ""), token = secret(p.getString("key", ""), false);
     JSONObject res =
         call(
@@ -324,94 +345,121 @@ class Sync {
                 p,
                 new JSONObject()
                     .put("action", "rollover")
+                    .put("revision", revision)
                     .put("id", p.getString("sheet", ""))
                     .put("newName", newName)
                     .put("carryForward", carryForward)));
-    if (!res.optBoolean("ok"))
-      return I18n.t("ปิดรอบขึ้นชีตใหม่ไม่สำเร็จ", "Rollover failed");
-    p.edit().putString("sheet", res.getString("sheetId")).commit();
+    if (!res.optBoolean("ok")) return I18n.t("ปิดรอบขึ้นชีตใหม่ไม่สำเร็จ", "Rollover failed");
+    p.edit().remove("cursor").commit();
     int carried = res.optInt("carried", 0);
     return I18n.t(
             "ขึ้นชีตใหม่แล้ว" + (carried > 0 ? " (ยกยอดค้าง " + carried + " รายการ)" : "") + " • ",
-            "Rolled over to new sheet" + (carried > 0 ? " (" + carried + " balance carried)" : "") + " • ")
+            "Rolled over to new sheet"
+                + (carried > 0 ? " (" + carried + " balance carried)" : "")
+                + " • ")
         + run(p);
   }
 
-  static String recoverSheet(SharedPreferences p, String newName) throws Exception {
-    String url = p.getString("url", ""),
-        token = secret(p.getString("key", ""), false),
-        member = p.getString("member", "");
+  static final String[] FIELDS =
+      "id date type description amount paid_by split category note status payment_method bank source"
+          .split(" ");
+
+  interface Progress {
+    void update(int count, int total);
+  }
+
+  static String recoverSheet(SharedPreferences p, String newName, Progress progress)
+      throws Exception {
+    String job = p.getString("recoveryJob", "");
+    if (job.isEmpty()) {
+      java.util.Map<String, JSONObject> merged = new java.util.LinkedHashMap<>();
+      JSONArray rows = new JSONArray(p.getString("cache", "[]"));
+      for (int i = 0; i < rows.length(); i++) {
+        JSONObject r = rows.getJSONObject(i);
+        merged.put(r.getString("id"), r);
+      }
+      for (String key : p.getAll().keySet()) {
+        if (key.startsWith("conflict-"))
+          return I18n.t("ตรวจรายการขัดแย้งก่อนกู้คืน", "Resolve conflicts before restoring");
+        if (key.startsWith("out-")) {
+          JSONObject r = new JSONObject(p.getString(key, ""));
+          merged.put(r.getString("id"), r);
+        }
+      }
+      if (merged.isEmpty()) return I18n.t("ไม่มีข้อมูลในเครื่อง", "No local records");
+      job = java.util.UUID.randomUUID().toString();
+      if (!p.edit()
+          .putString("recoveryJob", job)
+          .putInt("recoveryOffset", 0)
+          .putString("recoveryBackup", new JSONArray(merged.values()).toString())
+          .commit()) throw new IOException();
+    }
+    JSONArray rows = new JSONArray(p.getString("recoveryBackup", "[]")), versions = new JSONArray();
+    long total = 0;
+    for (int i = 0; i < rows.length(); i++) {
+      JSONObject row = rows.getJSONObject(i);
+      JSONArray fields = new JSONArray();
+      String amount = new java.math.BigDecimal(row.getString("amount")).setScale(2).toPlainString();
+      total += new java.math.BigDecimal(amount).movePointRight(2).longValueExact();
+      for (String k : FIELDS) fields.put(k.equals("amount") ? amount : row.optString(k).trim());
+      versions.put(fields);
+    }
+    int offset = p.getInt("recoveryOffset", 0);
+    progress.update(offset, rows.length());
+    String paused =
+        I18n.t(
+            "พักการกู้คืน • ตรวจข้อมูลและ Code.gs แล้วกดกู้ชีตเพื่อลองต่อ",
+            "Recovery paused • Check data and Code.gs, then tap Recover to resume");
     JSONObject res =
-        call(
-            url,
-            token,
-            member,
-            withGroup(
+        send(
+            p,
+            new JSONObject()
+                .put("action", "stageRecovery")
+                .put("job", job)
+                .put("newName", newName)
+                .put("count", rows.length())
+                .put("total", total));
+    if (!res.optBoolean("ok")) return paused;
+    if (!res.optBoolean("done")) {
+      while (offset < rows.length()) {
+        JSONArray batch = new JSONArray();
+        int end = Math.min(offset + 50, rows.length());
+        for (int i = offset; i < end; i++)
+          batch.put(new JSONObject().put("record", rows.get(i)).put("base", ""));
+        JSONObject ack =
+            send(
                 p,
                 new JSONObject()
-                    .put("action", "recoverSheet")
-                    .put("newName", newName == null ? "" : newName.trim())));
-    if (!res.optBoolean("ok"))
-      return I18n.t(
-          "กู้ชีตใหม่ไม่สำเร็จ • โปรดอัปเดตและ Deploy ไฟล์ Code.gs รุ่นล่าสุด (0.8.1+) ก่อน",
-          "Sheet recovery failed • Please update and deploy the latest Code.gs (0.8.1+) first");
-    String newSheetId = res.getString("sheetId");
-    // Merge all cached records + unsynced outbox items (outbox wins for same id).
-    java.util.LinkedHashMap<String, JSONObject> merged = new java.util.LinkedHashMap<>();
-    JSONArray cache = new JSONArray(p.getString("cache", "[]"));
-    for (int i = 0; i < cache.length(); i++) {
-      JSONObject r = new JSONObject(cache.getJSONObject(i).toString());
-      String rid = r.optString("id");
-      if (!rid.isEmpty()) merged.put(rid, r);
-    }
-    for (String key : p.getAll().keySet()) {
-      if (key.startsWith("out-")) {
-        JSONObject r = new JSONObject(p.getString(key, ""));
-        String rid = r.optString("id");
-        if (!rid.isEmpty()) merged.put(rid, r);
+                    .put("action", "uploadRecovery")
+                    .put("job", job)
+                    .put("records", batch));
+        if (!ack.optBoolean("ok")) return paused;
+        offset = end;
+        if (!p.edit().putInt("recoveryOffset", offset).commit()) throw new IOException();
+        progress.update(offset, rows.length());
       }
+      res =
+          send(
+              p,
+              new JSONObject()
+                  .put("action", "finishRecovery")
+                  .put("job", job)
+                  .put("versions", versions));
+      if (!res.optBoolean("done")) return paused;
     }
-    p.edit().putString("sheet", newSheetId).commit();
-
-    List<JSONObject> rows = new ArrayList<>(merged.values());
-    java.util.Set<String> uploadedIds = new java.util.HashSet<>();
-    int chunkSize = 50;
-    for (int off = 0; off < rows.size(); off += chunkSize) {
-      int end = Math.min(off + chunkSize, rows.size());
-      JSONArray batch = new JSONArray();
-      for (int i = off; i < end; i++) {
-        JSONObject r = new JSONObject(rows.get(i).toString());
-        r.put("version", "");
-        batch.put(new JSONObject().put("record", r).put("base", ""));
-      }
-      JSONObject up =
-          call(
-              url,
-              token,
-              member,
-              withGroup(
-                  p,
-                  new JSONObject()
-                      .put("action", "saveBatch")
-                      .put("id", newSheetId)
-                      .put("recover", true)
-                      .put("records", batch)));
-      if (!up.optBoolean("ok"))
-        return I18n.t(
-            "สร้างชีตใหม่แล้ว แต่อัปโหลดได้ " + uploadedIds.size() + "/" + rows.size() + " รายการ (ลองกดซิงก์อีกครั้ง)",
-            "New sheet created, uploaded " + uploadedIds.size() + "/" + rows.size() + " items (please sync again)");
-      JSONArray savedArr = up.optJSONArray("saved");
-      if (savedArr != null) {
-        for (int i = 0; i < savedArr.length(); i++) uploadedIds.add(savedArr.getString(i));
-      }
+    SharedPreferences.Editor ed =
+        p.edit()
+            .putString("sheet", res.getString("sheetId"))
+            .remove("cursor")
+            .remove("recoveryOffset")
+            .remove("recoveryJob");
+    for (int i = 0; i < rows.length(); i++) {
+      JSONObject row = rows.getJSONObject(i);
+      String key = "out-" + row.getString("id");
+      if (row.toString().equals(p.getString(key, ""))) ed.remove(key);
     }
-    SharedPreferences.Editor clearEd = p.edit();
-    for (String rid : uploadedIds) clearEd.remove("out-" + rid).remove("conflict-" + rid);
-    clearEd.commit();
-    return I18n.t(
-            "กู้ชีตใหม่แล้ว (" + uploadedIds.size() + " รายการ) • ",
-            "Recovered sheet (" + uploadedIds.size() + " items) • ")
-        + run(p);
+    if (!ed.commit()) throw new IOException();
+    return I18n.t("กู้คืนแล้ว • ", "Restored • ") + run(p);
   }
 
   static String migrateLegacyToHub(Context c, SharedPreferences p, String groupName)
@@ -451,8 +499,8 @@ class Sync {
     return I18n.t("ย้ายเข้า Personal Hub แล้ว ✨ • ", "Moved to Personal Hub ✨ • ") + run(p);
   }
 
-  static String renameGroup(
-      Context c, SharedPreferences p, String newName, boolean renameSheet) throws Exception {
+  static String renameGroup(Context c, SharedPreferences p, String newName, boolean renameSheet)
+      throws Exception {
     String clean = newName == null ? "" : newName.trim();
     if (clean.isEmpty() || clean.length() > 60)
       return I18n.t("กรอกชื่อกลุ่มไม่เกิน 60 ตัวอักษร", "Enter a group name up to 60 characters");
@@ -500,18 +548,19 @@ class Sync {
     String code = res.optString("code", "");
     if ("LOCK_TIMEOUT".equals(code))
       return I18n.t(
-          "ระบบกำลังซิงก์ค้างอยู่ ลองใหม่ใน 1 นาที",
-          "Sync is busy. Please try again in 1 minute.");
+          "ระบบกำลังซิงก์ค้างอยู่ ลองใหม่ใน 1 นาที", "Sync is busy. Please try again in 1 minute.");
     if ("SHEET_UNAVAILABLE".equals(code))
       return I18n.t(
           "เปิดไฟล์ Google Sheets ไม่สำเร็จ • ลองใช้ปุ่มกู้ชีตในตั้งค่า",
           "Google Sheets unavailable • Try Recover Sheet in Settings");
     if ("UPDATE_REQUIRED".equals(code))
-      return I18n.t("กรุณาอัปเดตแอป จดกัน รุ่นล่าสุด", "Please update JotGun to the latest version");
+      return I18n.t(
+          "กรุณาอัปเดตแอป จดกัน รุ่นล่าสุด", "Please update JotGun to the latest version");
     return fallback;
   }
 
   static String run(SharedPreferences p) throws Exception {
+    if (p.contains("recoveryJob")) return I18n.t("กดกู้ชีตเพื่อทำต่อ", "Tap Recover to resume");
     String url = p.getString("url", ""),
         token = secret(p.getString("key", ""), false),
         member = p.getString("member", ""),
@@ -525,7 +574,23 @@ class Sync {
               "Check Google Sheets access or request a new link from the owner"));
     String id = q.getString("id");
     String remoteGroup = q.optString("group", "");
-    if (hubGroup.isEmpty() && remoteGroup.isEmpty() && !id.equals(p.getString("sheet", id)))
+    String priorSheet = p.getString("sheet", id);
+    if (!id.equals(priorSheet) && hasPending(p)) {
+      boolean blocked = false;
+      for (String key : p.getAll().keySet())
+        if (key.startsWith("out-")
+            && !id.equals(new JSONObject(p.getString(key, "")).optString("_sheet"))) blocked = true;
+      if (blocked) {
+        p.edit().putString("periodTarget", id).apply();
+        return I18n.t(
+            "เปลี่ยนรอบแล้ว • ตรวจรายการค้างในหน้าหลัก",
+            "Sheet changed • Review pending entries on Home");
+      }
+    }
+    if (hubGroup.isEmpty()
+        && remoteGroup.isEmpty()
+        && !id.equals(p.getString("sheet", id))
+        && q.optInt("protocol") < 2)
       return I18n.t("กรุณาใช้ชีตเดิม", "Please use the original sheet");
     if (!q.has("owner"))
       return I18n.t(
@@ -535,6 +600,7 @@ class Sync {
     JSONArray before = new JSONArray(p.getString("names", "[]"));
     SharedPreferences.Editor state =
         p.edit()
+            .remove("periodTarget")
             .putString("sheet", id)
             .putString("names", remote.toString())
             .putString("member", q.getString("member"))
@@ -559,7 +625,14 @@ class Sync {
     boolean sent = false;
     List<JSONObject> pendingOut = new ArrayList<>();
     for (String key : p.getAll().keySet())
-      if (key.startsWith("out-")) pendingOut.add(new JSONObject(p.getString(key, "")));
+      if (key.startsWith("out-")) {
+        JSONObject item = new JSONObject(p.getString(key, ""));
+        if (!id.equals(item.optString("_sheet", id))) {
+          p.edit().putBoolean("conflict-" + item.getString("id"), true).apply();
+          continue;
+        }
+        pendingOut.add(item);
+      }
     boolean batchSupported = pendingOut.size() >= 2;
     if (batchSupported) {
       int chunkSize = 50;
@@ -639,12 +712,13 @@ class Sync {
       String key = "out-" + r.getString("id");
       if (p.contains(key)) {
         JSONObject local = new JSONObject(p.getString(key, ""));
-        if (local.optString("change").equals("")) continue;
+
         boolean same = true;
         for (String col :
             "date type description amount paid_by split category note status payment_method bank source"
                 .split(" ")) if (!local.optString(col).equals(r.optString(col))) same = false;
-        if (same) edit.remove(key).remove("conflict-" + r.getString("id"));
+        if (same && local.toString().equals(p.getString(key, "")))
+          edit.remove(key).remove("conflict-" + r.getString("id"));
       }
     }
     edit.commit();

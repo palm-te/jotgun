@@ -13,6 +13,9 @@ public class RulesTest {
   }
 
   public static void main(String[] args) {
+    Group opening = new Group(new String[]{"Alice","Bob"});
+    eq(false,opening.record(50000L,"Alice","Bob","opening"));
+    eq(0L,opening.costs[1]); eq(50000L,opening.net[0]); eq(-50000L,opening.net[1]);
     eq(
         asList("อาหาร", "รถ", "บ้าน"),
         Group.mergeAdditions(asList("อาหาร"), asList("อาหาร", "บ้าน"), asList("อาหาร", "รถ")));

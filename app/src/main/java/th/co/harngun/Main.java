@@ -265,6 +265,8 @@ public class Main extends Activity {
 
   String describe(JSONObject row) {
     String kind = row.optString("type");
+    if ("opening".equals(kind))
+      return t("ยอดยกมา • ", "Opening balance • ") + formatSplitDisplay(row.optString("split"));
     if ("transfer".equals(kind)) return t("โอนระหว่างบัญชี", "Own transfer");
     if ("income".equals(kind)) return t("รายรับ", "Income");
     return (kind.equals("settlement") ? t("คืนให้ ", "Paid back ") : "")
@@ -389,8 +391,10 @@ public class Main extends Activity {
         .setMessage(
             hubLink
                 ? t(
-                    "เชื่อม Personal Hub เพื่อสร้างหลายกลุ่ม เลือกโฟลเดอร์ Google Drive และแยกไฟล์ชีตได้จากในแอป",
-                    "Connect Personal Hub to create multiple groups, choose Google Drive folders, and manage separate sheets in-app")
+                    "เชื่อม Personal Hub เพื่อสร้างหลายกลุ่ม เลือกโฟลเดอร์ Google Drive"
+                        + " และแยกไฟล์ชีตได้จากในแอป",
+                    "Connect Personal Hub to create multiple groups, choose Google Drive folders,"
+                        + " and manage separate sheets in-app")
                 : t(
                     "ยืนยันคำเชิญจากเจ้าของกลุ่มที่คุณรู้จักเพื่อเชื่อมกับ Google Sheets",
                     "Confirm the invite from a group owner you know to connect to Google Sheets"))
@@ -418,7 +422,10 @@ public class Main extends Activity {
   void paste() {
     LinearLayout l = col();
     EditText link =
-        field(l, t("วางลิงก์เชิญกลุ่ม หรือ ลิงก์ Personal Hub", "Paste group invite or Hub link"), "");
+        field(
+            l,
+            t("วางลิงก์เชิญกลุ่ม หรือ ลิงก์ Personal Hub", "Paste group invite or Hub link"),
+            "");
     new AlertDialog.Builder(this)
         .setTitle(t("วางลิงก์เชื่อมต่อ", "Paste link"))
         .setView(l)
@@ -496,12 +503,14 @@ public class Main extends Activity {
     muted(
         l,
         t(
-            "ตั้งค่า Personal Hub แค่ครั้งเดียว หลังจากนั้นสร้างได้หลายกลุ่ม เลือกโฟลเดอร์ Google Drive เก็บชีตแยกไฟล์ และปิดรอบขึ้นชีตใหม่ได้จากในแอปเลย:\n\n"
+            "ตั้งค่า Personal Hub แค่ครั้งเดียว หลังจากนั้นสร้างได้หลายกลุ่ม เลือกโฟลเดอร์ Google"
+                + " Drive เก็บชีตแยกไฟล์ และปิดรอบขึ้นชีตใหม่ได้จากในแอปเลย:\n\n"
                 + "1. เปิด script.google.com วาง backend/Code.gs รุ่นล่าสุดแล้วบันทึก\n"
                 + "2. กด Deploy → New deployment → Web app (Execute as Me / Anyone)\n"
                 + "3. เลือกฟังก์ชัน setupHub แล้วกด Run (ระบบจะส่งลิงก์เข้า Gmail ของคุณ)\n"
                 + "4. แตะลิงก์ในอีเมล หรือคัดลอกมาวางด้านล่าง",
-            "Set up Personal Hub once to create unlimited groups, choose Google Drive folders, and roll over sheets from the app:\n\n"
+            "Set up Personal Hub once to create unlimited groups, choose Google Drive folders, and"
+                + " roll over sheets from the app:\n\n"
                 + "1. Open script.google.com, paste the latest backend/Code.gs and Save\n"
                 + "2. Deploy → New deployment → Web app (Execute as Me / Anyone)\n"
                 + "3. Run function setupHub (sends a one-time link to your Gmail)\n"
@@ -510,7 +519,8 @@ public class Main extends Activity {
     button(
         l,
         t("เปิด Apps Script", "Open Apps Script"),
-        () -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://script.google.com/"))));
+        () ->
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://script.google.com/"))));
     tonalButton(l, t("วางลิงก์ Personal Hub", "Paste Hub link"), this::paste);
     if (Groups.hasHub(this))
       subtleButton(
@@ -546,9 +556,13 @@ public class Main extends Activity {
                 if (isDestroyed() || isFinishing()) return;
                 LinearLayout l = col();
                 EditText gName =
-                    field(l, t("ชื่อกลุ่ม (จะเป็นชื่อไฟล์ Google Sheets)", "Group name (Sheet title)"), "");
+                    field(
+                        l,
+                        t("ชื่อกลุ่ม (จะเป็นชื่อไฟล์ Google Sheets)", "Group name (Sheet title)"),
+                        "");
                 gName.setHint(t("เช่น ค่าบ้าน, ทริปญี่ปุ่น", "e.g. Home, Japan Trip"));
-                EditText ownerName = field(l, t("ชื่อของคุณในกลุ่มนี้", "Your name in this group"), member());
+                EditText ownerName =
+                    field(l, t("ชื่อของคุณในกลุ่มนี้", "Your name in this group"), member());
                 String[] fIds = new String[finalFolders.size()];
                 String[] fNames = new String[finalFolders.size()];
                 for (int i = 0; i < finalFolders.size(); i++) {
@@ -574,12 +588,17 @@ public class Main extends Activity {
                         v -> {
                           String gn = str(gName), on = str(ownerName);
                           if (gn.isEmpty() || gn.length() > 60) {
-                            gName.setError(t("กรอกชื่อกลุ่มไม่เกิน 60 ตัว", "Enter group name (max 60 chars)"));
+                            gName.setError(
+                                t(
+                                    "กรอกชื่อกลุ่มไม่เกิน 60 ตัว",
+                                    "Enter group name (max 60 chars)"));
                             return;
                           }
                           if (!on.matches("[\\p{L}\\p{M}][\\p{L}\\p{M}\\p{N} ._-]{0,29}")) {
                             ownerName.setError(
-                                t("ขึ้นต้นด้วยตัวอักษร ไม่เกิน 30 ตัว", "Start with a letter, up to 30 chars"));
+                                t(
+                                    "ขึ้นต้นด้วยตัวอักษร ไม่เกิน 30 ตัว",
+                                    "Start with a letter, up to 30 chars"));
                             return;
                           }
                           String fId = fIds[folderSpin.getSelectedItemPosition()];
@@ -605,8 +624,10 @@ public class Main extends Activity {
     muted(
         l,
         t(
-            "ระบบจะเก็บชีตเดิมเป็น Archive ในโฟลเดอร์เดิม สร้างไฟล์ Google Sheets ใหม่ (รองรับ 5,000 รายการ) แชร์ให้สมาชิกเดิมครบทุกคน และสลับชีตให้แอปของทุกคนอัตโนมัติ",
-            "Archives the current sheet in the same folder, creates a fresh 5,000-row sheet shared with all members, and auto-switches everyone's app."),
+            "ระบบจะเก็บชีตเดิมเป็น Archive ในโฟลเดอร์เดิม สร้างไฟล์ Google Sheets ใหม่ (รองรับ"
+                + " 5,000 รายการ) แชร์ให้สมาชิกเดิมครบทุกคน และสลับชีตให้แอปของทุกคนอัตโนมัติ",
+            "Archives the current sheet in the same folder, creates a fresh 5,000-row sheet shared"
+                + " with all members, and auto-switches everyone's app."),
         13);
     String curName = Groups.active(this).name;
     EditText nextName = field(l, t("ชื่อชีตใหม่", "New sheet name"), curName);
@@ -622,7 +643,51 @@ public class Main extends Activity {
             (d, w) -> {
               String nn = str(nextName).isEmpty() ? curName : str(nextName);
               boolean cf = carry.isChecked();
-              task(() -> Sync.rollover(p, nn, cf));
+              SharedPreferences prefs = p;
+              if (Sync.hasPending(prefs)) {
+                toast(t("ซิงก์และแก้ข้อขัดแย้งก่อน", "Sync and resolve pending changes first"));
+                return;
+              }
+              task(
+                  () -> {
+                    JSONObject preview =
+                        Sync.send(prefs, new JSONObject().put("action", "previewRollover"));
+                    if (!preview.optBoolean("ok"))
+                      return t(
+                          "ตรวจแถวผิดปกติหรืออัปเดต Code.gs",
+                          "Check invalid rows or update Code.gs");
+                    StringBuilder info =
+                        new StringBuilder(t("จำนวนรายการ ", "Entries ") + preview.getInt("count"));
+                    JSONArray transfers = preview.getJSONArray("transfers");
+                    for (int i = 0; i < transfers.length(); i++) {
+                      JSONObject tr = transfers.getJSONObject(i);
+                      info.append("\n")
+                          .append(
+                              tr.getString("from")
+                                  + " → "
+                                  + tr.getString("to")
+                                  + " ฿"
+                                  + tr.getString("amount"));
+                    }
+                    info.append(
+                        cf
+                            ? t("\nยกยอดค้างไปด้วย", "\nCarry balances")
+                            : t("\nไม่ยกยอด", "\nDo not carry balances"));
+                    String revision = preview.getString("revision");
+                    runOnUiThread(
+                        () -> {
+                          if (!isFinishing() && !isDestroyed() && p == prefs)
+                            new AlertDialog.Builder(this)
+                                .setTitle(t("ตรวจยอดก่อนปิดรอบ", "Review closing balances"))
+                                .setMessage(info)
+                                .setNegativeButton(t("กลับ", "Back"), null)
+                                .setPositiveButton(
+                                    t("ยืนยัน", "Confirm"),
+                                    (x, y) -> task(() -> Sync.rollover(prefs, nn, cf, revision)))
+                                .show();
+                        });
+                    return t("ตรวจยอดก่อนยืนยัน", "Review before confirming");
+                  });
             })
         .setNegativeButton(t("ยกเลิก", "Cancel"), null)
         .show();
@@ -651,21 +716,25 @@ public class Main extends Activity {
         l,
         t(
             "ใช้เมื่อไฟล์ Google Sheets เดิมค้างหรือเปิดไม่ได้ (503)\n\n"
-                + "ระบบจะสร้างชีตใหม่สะอาด (5,000 แถว ไม่มีแท็บ Calc) แชร์ให้สมาชิกเดิมครบทุกคน อัปโหลดข้อมูลทั้งหมดที่มีในเครื่องนี้ ("
+                + "ระบบจะสร้างชีตใหม่สะอาด (5,000 แถว ไม่มีแท็บ Calc) แชร์ให้สมาชิกเดิมครบทุกคน"
+                + " อัปโหลดข้อมูลทั้งหมดที่มีในเครื่องนี้ ("
                 + localCount
-                + " รายการ) ขึ้นชีตใหม่ และสลับให้สมาชิกทุกคนซิงก์ต่อได้ทันทีโดยไม่ต้องส่งลิงก์เชิญใหม่",
+                + " รายการ) ขึ้นชีตใหม่"
+                + " และสลับให้สมาชิกทุกคนซิงก์ต่อได้ทันทีโดยไม่ต้องส่งลิงก์เชิญใหม่",
             "Use if the current Google Sheet is stuck or fails to open (503).\n\n"
-                + "Creates a clean 5,000-row sheet (no Calc tab) shared with all existing members, uploads all "
+                + "Creates a clean 5,000-row sheet (no Calc tab) shared with all existing members,"
+                + " uploads all "
                 + localCount
-                + " local records from this device, and auto-switches everyone without re-inviting."),
+                + " local records from this device, and auto-switches everyone without"
+                + " re-inviting."),
         13);
     String curName = Groups.active(this).name;
     EditText nextName = field(l, t("ชื่อชีตใหม่", "New sheet name"), curName);
     muted(
         l,
         t(
-            "หมายเหตุ: ต้องอัปเดตและ Deploy ไฟล์ Code.gs รุ่น 0.8.1+ ก่อนกดกู้ชีต",
-            "Note: Requires deploying Code.gs v0.8.1+ first."),
+            "หมายเหตุ: ต้องอัปเดตและ Deploy ไฟล์ Code.gs รุ่น 0.10.2+ ก่อนกดกู้ชีต",
+            "Note: Requires deploying Code.gs v0.10.2+ first."),
         12);
     new AlertDialog.Builder(this)
         .setTitle(t("🛠 กู้ชีตใหม่จากข้อมูลในเครื่อง", "🛠 Recover sheet from device"))
@@ -674,7 +743,39 @@ public class Main extends Activity {
             t("กู้ชีตใหม่เลย", "Recover now"),
             (d, w) -> {
               String nn = str(nextName).isEmpty() ? curName : str(nextName);
-              task(() -> Sync.recoverSheet(p, nn));
+              if (syncing) {
+                toast(t("กำลังซิงก์", "Syncing"));
+                return;
+              }
+              SharedPreferences prefs = p;
+              LinearLayout content = col();
+              TextView count = line(content, t("ตรวจสำเนาในเครื่อง", "Checking local backup"), 15);
+              ProgressBar bar =
+                  new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+              content.addView(bar, -1, dp(16));
+              AlertDialog progress =
+                  new AlertDialog.Builder(this)
+                      .setTitle(t("กำลังกู้ข้อมูล", "Restoring"))
+                      .setView(content)
+                      .setCancelable(false)
+                      .show();
+              task(
+                  () -> {
+                    try {
+                      return Sync.recoverSheet(
+                          prefs,
+                          nn,
+                          (n, total) ->
+                              runOnUiThread(
+                                  () -> {
+                                    count.setText(n + " / " + total);
+                                    bar.setMax(total);
+                                    bar.setProgress(n);
+                                  }));
+                    } finally {
+                      runOnUiThread(progress::dismiss);
+                    }
+                  });
             })
         .setNegativeButton(t("ยกเลิก", "Cancel"), null)
         .show();
@@ -685,8 +786,16 @@ public class Main extends Activity {
     muted(
         l,
         t(
-            "ย้ายกลุ่มเดิมเข้าสู่ Personal Hub โดยใช้ไฟล์ Google Sheets เดิม ข้อมูลและหมวดหมู่เดิมอยู่ครบ 100% สมาชิกทุกคนใช้งานต่อได้ทันทีโดยไม่ต้องส่งลิงก์เชิญใหม่\n\nปลดล็อก: ขึ้นชีตใหม่เมื่อใกล้เต็ม 5,000 แถว, สร้างหลายกลุ่ม และเลือกโฟลเดอร์ Google Drive",
-            "Moves this legacy group into Personal Hub using your exact same Google Sheet. All data and categories stay intact, and members continue syncing automatically with no re-invite needed.\n\nUnlocks: in-app sheet rollover at 5,000 rows, multiple groups, and Drive folder selection."),
+            "ย้ายกลุ่มเดิมเข้าสู่ Personal Hub โดยใช้ไฟล์ Google Sheets เดิม"
+                + " ข้อมูลและหมวดหมู่เดิมอยู่ครบ 100%"
+                + " สมาชิกทุกคนใช้งานต่อได้ทันทีโดยไม่ต้องส่งลิงก์เชิญใหม่\n\n"
+                + "ปลดล็อก: ขึ้นชีตใหม่เมื่อใกล้เต็ม 5,000 แถว, สร้างหลายกลุ่ม และเลือกโฟลเดอร์"
+                + " Google Drive",
+            "Moves this legacy group into Personal Hub using your exact same Google Sheet. All data"
+                + " and categories stay intact, and members continue syncing automatically with no"
+                + " re-invite needed.\n\n"
+                + "Unlocks: in-app sheet rollover at 5,000 rows, multiple groups, and Drive folder"
+                + " selection."),
         13);
     String curName = Groups.active(this).name;
     EditText nameField = field(l, t("ชื่อกลุ่ม", "Group name"), curName);
@@ -720,7 +829,8 @@ public class Main extends Activity {
     String curName = Groups.active(this).name;
     EditText nameField = field(l, t("ชื่อกลุ่มใหม่", "New group name"), curName);
     CheckBox renameFile = new CheckBox(this);
-    renameFile.setText(t("เปลี่ยนชื่อไฟล์ Google Sheets ตามด้วย", "Also rename Google Sheets file"));
+    renameFile.setText(
+        t("เปลี่ยนชื่อไฟล์ Google Sheets ตามด้วย", "Also rename Google Sheets file"));
     renameFile.setChecked(true);
     l.addView(renameFile);
     new AlertDialog.Builder(this)
@@ -1378,11 +1488,19 @@ public class Main extends Activity {
     boolean useAi = Gemini.isEnabled(this);
     AlertDialog prog =
         new AlertDialog.Builder(this)
-            .setTitle(useAi ? t("📷 กำลังอ่านใบเสร็จด้วย AI...", "📷 Reading receipt with AI...") : t("📷 กำลังประมวลผลใบเสร็จ...", "📷 Processing receipt..."))
+            .setTitle(
+                useAi
+                    ? t("📷 กำลังอ่านใบเสร็จด้วย AI...", "📷 Reading receipt with AI...")
+                    : t("📷 กำลังประมวลผลใบเสร็จ...", "📷 Processing receipt..."))
             .setMessage(
                 useAi
-                    ? t("กำลังดึงยอดรวม ร้านค้า วิธีจ่าย และรายการอาหาร", "Extracting total, merchant, payment method, and line items")
-                    : t("กำลังบันทึกรูปใบเสร็จ (เปิด Gemini AI ในตั้งค่าเพื่ออ่านรายการอัตโนมัติ)", "Saving receipt photo (enable Gemini AI in Settings for auto line-item extraction)"))
+                    ? t(
+                        "กำลังดึงยอดรวม ร้านค้า วิธีจ่าย และรายการอาหาร",
+                        "Extracting total, merchant, payment method, and line items")
+                    : t(
+                        "กำลังบันทึกรูปใบเสร็จ (เปิด Gemini AI ในตั้งค่าเพื่ออ่านรายการอัตโนมัติ)",
+                        "Saving receipt photo (enable Gemini AI in Settings for auto line-item"
+                            + " extraction)"))
             .setCancelable(false)
             .show();
     List<String> catsSnapshot = categories();
@@ -1486,7 +1604,9 @@ public class Main extends Activity {
     if (safeName.isEmpty()) safeName = "JotGun";
     String today = LocalDate.now().toString();
     String[] opts = {
-      t("📊 ส่งออกเป็น CSV (เปิดใน Excel / Google Sheets)", "📊 Export as CSV (Excel / Google Sheets)"),
+      t(
+          "📊 ส่งออกเป็น CSV (เปิดใน Excel / Google Sheets)",
+          "📊 Export as CSV (Excel / Google Sheets)"),
       t("📦 ส่งออกเป็น JSON (ข้อมูลสำรองครบถ้วน)", "📦 Export as JSON (Full backup snapshot)")
     };
     String finalSafe = safeName;
@@ -1620,7 +1740,8 @@ public class Main extends Activity {
 
   String shortAmount(long centsVal) {
     double val = centsVal / 100.0;
-    if (val >= 1_000_000) return String.format(Locale.US, "%.1fM", val / 1_000_000.0).replace(".0M", "M");
+    if (val >= 1_000_000)
+      return String.format(Locale.US, "%.1fM", val / 1_000_000.0).replace(".0M", "M");
     if (val >= 1_000) return String.format(Locale.US, "%.1fk", val / 1_000.0).replace(".0k", "k");
     return String.valueOf(Math.round(val));
   }
@@ -2159,8 +2280,7 @@ public class Main extends Activity {
             for (int i = 0; i < scopeOpts.size(); i++) {
               String opt = scopeOpts.get(i);
               boolean on = opt.equals(scope);
-              int activeBg =
-                  opt.isEmpty() ? 0xff006b5b : RING_COLORS[(i - 1) % RING_COLORS.length];
+              int activeBg = opt.isEmpty() ? 0xff006b5b : RING_COLORS[(i - 1) % RING_COLORS.length];
               TextView seg = new TextView(this);
               seg.setText(opt.isEmpty() ? t("ทั้งหมด", "All") : opt);
               seg.setTextSize(13);
@@ -2319,8 +2439,7 @@ public class Main extends Activity {
 
           if (isCashFlow) {
             long netVal = incScopeTotal - expScopeTotal;
-            int saveRate =
-                incScopeTotal > 0 ? (int) Math.round(netVal * 100.0 / incScopeTotal) : 0;
+            int saveRate = incScopeTotal > 0 ? (int) Math.round(netVal * 100.0 / incScopeTotal) : 0;
 
             // Hero Net Savings Card
             LinearLayout cfCard = col();
@@ -2330,10 +2449,7 @@ public class Main extends Activity {
             cfLbl.setText(
                 scope.isEmpty()
                     ? t("เงินเหลือเก็บ • ", "Net savings • ") + monthLabel(curM)
-                    : t("เงินเหลือเก็บของ ", "Net savings • ")
-                        + scope
-                        + " • "
-                        + monthLabel(curM));
+                    : t("เงินเหลือเก็บของ ", "Net savings • ") + scope + " • " + monthLabel(curM));
             cfLbl.setTextSize(12.5f);
             cfLbl.setTextColor(0xff55635d);
             cfLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -2350,8 +2466,7 @@ public class Main extends Activity {
             cfCard.addView(cfTop, -1, -2);
 
             TextView cfBig = new TextView(this);
-            cfBig.setText(
-                (netVal > 0 ? "+" : (netVal < 0 ? "-" : "")) + baht(Math.abs(netVal)));
+            cfBig.setText((netVal > 0 ? "+" : (netVal < 0 ? "-" : "")) + baht(Math.abs(netVal)));
             cfBig.setTextSize(28);
             cfBig.setTextColor(netVal >= 0 ? 0xff006b5b : 0xffc63d24);
             cfBig.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -2432,9 +2547,13 @@ public class Main extends Activity {
               long ev = monthExpTotals.getOrDefault(ym, 0L);
               boolean sel = ym.equals(curM);
               int ih =
-                  iv <= 0 ? dp(4) : Math.max(dp(10), (int) Math.round(dp(82) * (iv / (double) maxPair)));
+                  iv <= 0
+                      ? dp(4)
+                      : Math.max(dp(10), (int) Math.round(dp(82) * (iv / (double) maxPair)));
               int eh =
-                  ev <= 0 ? dp(4) : Math.max(dp(10), (int) Math.round(dp(82) * (ev / (double) maxPair)));
+                  ev <= 0
+                      ? dp(4)
+                      : Math.max(dp(10), (int) Math.round(dp(82) * (ev / (double) maxPair)));
 
               LinearLayout mCol = new LinearLayout(this);
               mCol.setOrientation(LinearLayout.VERTICAL);
@@ -2471,7 +2590,8 @@ public class Main extends Activity {
             muted(
                 pairCard,
                 t(
-                    "แตะที่เดือนเพื่อเปลี่ยนช่วงเวลา หรือแตะกล่องรายรับ/รายจ่ายด้านบนเพื่อดูแยกหมวด",
+                    "แตะที่เดือนเพื่อเปลี่ยนช่วงเวลา"
+                        + " หรือแตะกล่องรายรับ/รายจ่ายด้านบนเพื่อดูแยกหมวด",
                     "Tap any month to switch period, or tap Income/Expense above for breakdowns."),
                 12);
             content.addView(pairCard, -1, -2);
@@ -2610,7 +2730,10 @@ public class Main extends Activity {
           for (String ym : sixYms) {
             long val = monthScopeTotals.getOrDefault(ym, 0L);
             boolean sel = ym.equals(curM);
-            int barH = val <= 0 ? dp(6) : Math.max(dp(12), (int) Math.round(dp(74) * (val / (double) maxSix)));
+            int barH =
+                val <= 0
+                    ? dp(6)
+                    : Math.max(dp(12), (int) Math.round(dp(74) * (val / (double) maxSix)));
             LinearLayout colBar = new LinearLayout(this);
             colBar.setOrientation(LinearLayout.VERTICAL);
             colBar.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
@@ -2653,7 +2776,10 @@ public class Main extends Activity {
           LinearLayout bTitles = new LinearLayout(this);
           bTitles.setOrientation(LinearLayout.VERTICAL);
           TextView bTitle = new TextView(this);
-          bTitle.setText(isIncMode ? t("รายรับตามหมวดหมู่", "Income by category") : t("ตามหมวดหมู่", "By category"));
+          bTitle.setText(
+              isIncMode
+                  ? t("รายรับตามหมวดหมู่", "Income by category")
+                  : t("ตามหมวดหมู่", "By category"));
           bTitle.setTextSize(15.5f);
           bTitle.setTextColor(0xff141d1a);
           bTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -2732,7 +2858,8 @@ public class Main extends Activity {
               rowBox.addView(track, trLp);
 
               rowBox.setOnClickListener(
-                  v -> openFilteredEntries(curM, cKey, "", scope, activeTypeStr, refreshKeepScroll));
+                  v ->
+                      openFilteredEntries(curM, cKey, "", scope, activeTypeStr, refreshKeepScroll));
               cardB.addView(rowBox, -1, -2);
             }
           }
@@ -2749,7 +2876,8 @@ public class Main extends Activity {
           LinearLayout cTitles = new LinearLayout(this);
           cTitles.setOrientation(LinearLayout.VERTICAL);
           TextView cTitle = new TextView(this);
-          cTitle.setText(isIncMode ? t("ตามช่องทางรับเงิน", "By channel") : t("ตามวิธีจ่าย", "By payment"));
+          cTitle.setText(
+              isIncMode ? t("ตามช่องทางรับเงิน", "By channel") : t("ตามวิธีจ่าย", "By payment"));
           cTitle.setTextSize(15.5f);
           cTitle.setTextColor(0xff141d1a);
           cTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -2836,7 +2964,8 @@ public class Main extends Activity {
               pmRow.addView(pmAmt, -2, -2);
 
               pmRow.setOnClickListener(
-                  v -> openFilteredEntries(curM, "", mKey, scope, activeTypeStr, refreshKeepScroll));
+                  v ->
+                      openFilteredEntries(curM, "", mKey, scope, activeTypeStr, refreshKeepScroll));
               LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(-1, -2);
               prLp.setMargins(0, dp(3), 0, dp(3));
               cardC.addView(pmRow, prLp);
@@ -2853,8 +2982,13 @@ public class Main extends Activity {
 
   String shortThaiDate(LocalDate d) {
     if (d == null) return "";
-    String[] thM = {"ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."};
-    String[] enM = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    String[] thM = {
+      "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.",
+      "ธ.ค."
+    };
+    String[] enM = {
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
     int m = Math.max(1, Math.min(12, d.getMonthValue())) - 1;
     return d.getDayOfMonth() + " " + t(thM[m], enM[m]) + " " + d.getYear();
   }
@@ -2987,6 +3121,7 @@ public class Main extends Activity {
       if (item.rule.autoPost) {
         try {
           JSONObject rec = buildRecurringRecord(item, p);
+          rec.put("_sheet", p.getString("sheet", null));
           ed.putString("out-" + item.recordId, rec.toString());
           all.put(item.recordId, rec);
           Recurring.markHandled(item.rule, item.month, true);
@@ -3038,6 +3173,93 @@ public class Main extends Activity {
           all.put(k.substring(4), new JSONObject(p.getString(k, "")));
           pending++;
         }
+      }
+      if (p.contains("recoveryJob")) {
+        LinearLayout box = card();
+        line(
+            box,
+            t("กู้ข้อมูลค้างอยู่ • ", "Recovery paused • ") + p.getInt("recoveryOffset", 0),
+            15);
+        tonalButton(box, t("กู้ชีตต่อ", "Resume recovery"), this::recoverSheetDialog);
+        subtleButton(
+            box,
+            t("ยกเลิกและเก็บสำเนาไว้", "Cancel and retain backup"),
+            () -> {
+              if (!syncing) {
+                p.edit().remove("recoveryJob").remove("recoveryOffset").apply();
+                render();
+              }
+            });
+      }
+      if (tab == 3) {
+        for (String key : p.getAll().keySet())
+          if (key.startsWith("held-out-")) {
+            JSONObject held = new JSONObject(p.getString(key, ""));
+            LinearLayout box = card();
+            line(
+                box,
+                t("เก็บแยกรอบเก่า • ", "Previous period • ")
+                    + held.optString("date")
+                    + " • "
+                    + held.optString("description")
+                    + " ฿"
+                    + held.optString("amount"),
+                14);
+            muted(
+                box,
+                held.optString("paid_by")
+                    + " • "
+                    + held.optString("split")
+                    + " • "
+                    + held.optString("note"),
+                13);
+          }
+      }
+      if (p.contains("periodTarget")) {
+        LinearLayout box = card();
+        line(
+            box,
+            t("เปลี่ยนชีตแล้ว • ยังไม่ส่งรายการรอบเดิม", "Sheet changed • Old entries are on hold"),
+            15);
+        for (String key : p.getAll().keySet())
+          if (key.startsWith("out-")) {
+            JSONObject item = new JSONObject(p.getString(key, ""));
+            String target = p.getString("periodTarget", "");
+            line(
+                box,
+                item.optString("date")
+                    + " • "
+                    + item.optString("description")
+                    + " ฿"
+                    + item.optString("amount"),
+                14);
+            if (target.equals(item.optString("_sheet"))) continue;
+            if (item.optString("version").isEmpty())
+              tonalButton(
+                  box,
+                  t("อนุญาตส่งเข้ารอบใหม่", "Allow in new period"),
+                  () -> {
+                    if (syncing) return;
+                    try {
+                      item.put("_sheet", target);
+                      p.edit().putString(key, item.toString()).apply();
+                      sync();
+                    } catch (Exception ignored) {
+                    }
+                  });
+            subtleButton(
+                box,
+                t("เก็บแยกในเครื่อง", "Keep local copy only"),
+                () -> {
+                  if (syncing) return;
+                  p.edit()
+                      .putString("held-" + key, item.toString())
+                      .remove(key)
+                      .remove("conflict-" + item.optString("id"))
+                      .apply();
+                  sync();
+                });
+          }
       }
       List<Recurring.DueItem> dueConfirm = processRecurringAutoAndPending(all);
       inbox.sort(
@@ -3428,8 +3650,12 @@ public class Main extends Activity {
         TextView scopeHint = new TextView(this);
         scopeHint.setText(
             activeScope.isEmpty()
-                ? t("รวมทุกคนในกลุ่ม • ปัดซ้าย-ขวาเปลี่ยนเดือน", "Whole group • Swipe to change month")
-                : t("เฉพาะส่วนที่ฉันรับผิดชอบ • ปัดเปลี่ยนเดือน", "Your share • Swipe to change month"));
+                ? t(
+                    "รวมทุกคนในกลุ่ม • ปัดซ้าย-ขวาเปลี่ยนเดือน",
+                    "Whole group • Swipe to change month")
+                : t(
+                    "เฉพาะส่วนที่ฉันรับผิดชอบ • ปัดเปลี่ยนเดือน",
+                    "Your share • Swipe to change month"));
         scopeHint.setTextSize(11.5f);
         scopeHint.setTextColor(0xff6b7b75);
         scopeHint.setSingleLine(true);
@@ -3550,8 +3776,14 @@ public class Main extends Activity {
         if (!dueConfirm.isEmpty() && (pdfPendingTotal > 0 || !inbox.isEmpty())) {
           sHead.setText(
               t(
-                  "รายการประจำรอยืนยัน " + dueConfirm.size() + " • สลิป " + (inbox.size() + pdfPendingTotal),
-                  dueConfirm.size() + " recurring due • " + (inbox.size() + pdfPendingTotal) + " slips"));
+                  "รายการประจำรอยืนยัน "
+                      + dueConfirm.size()
+                      + " • สลิป "
+                      + (inbox.size() + pdfPendingTotal),
+                  dueConfirm.size()
+                      + " recurring due • "
+                      + (inbox.size() + pdfPendingTotal)
+                      + " slips"));
         } else if (!dueConfirm.isEmpty()) {
           sHead.setText(
               t(
@@ -3580,7 +3812,9 @@ public class Main extends Activity {
             !dueConfirm.isEmpty()
                 ? t("แตะเพื่อยืนยันยอดและบันทึกเข้าชีต", "Tap to confirm amount and post to sheet")
                 : (pdfPendingTotal > 0
-                    ? t("แตะเพื่อทำต่อจากจุดเดิมหรือตรวจสลิป", "Tap to resume bill review or check slips")
+                    ? t(
+                        "แตะเพื่อทำต่อจากจุดเดิมหรือตรวจสลิป",
+                        "Tap to resume bill review or check slips")
                     : t("แตะเพื่อตรวจสอบหรือนำเข้า PDF", "Tap to review slips or import PDF")));
         sSub.setTextSize(12);
         sSub.setTextColor(0xff55635d);
@@ -3705,7 +3939,11 @@ public class Main extends Activity {
               warn,
               t(
                   "ใช้ไปแล้ว " + rows.size() + " / " + maxRows + " รายการ แนะนำขึ้นชีตใหม่",
-                  "Used " + rows.size() + " / " + maxRows + " entries. Consider rolling over to a new sheet."),
+                  "Used "
+                      + rows.size()
+                      + " / "
+                      + maxRows
+                      + " entries. Consider rolling over to a new sheet."),
               13);
           if (isHubGrp) {
             tonalButton(warn, t("ขึ้นชีตใหม่", "New sheet"), this::rolloverDialog);
@@ -3748,7 +3986,8 @@ public class Main extends Activity {
         title.setTextColor(0xff141d1a);
         title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        if (slips.contains("since")) badge(top, t("สแกนอัตโนมัติ", "Auto-scan on"), 0xffe6f4ef, 0xff006b5b);
+        if (slips.contains("since"))
+          badge(top, t("สแกนอัตโนมัติ", "Auto-scan on"), 0xffe6f4ef, 0xff006b5b);
         ctrl.addView(top, -1, -2);
         if (!scanStatus.isEmpty()) muted(ctrl, scanStatus, 13);
         HorizontalScrollView actionsScroll = new HorizontalScrollView(this);
@@ -3797,9 +4036,13 @@ public class Main extends Activity {
                 t("เริ่มสแกนตั้งแต่วันนี้", "Scan photos since today"),
                 t("เริ่มสแกนย้อนหลัง 7 วัน", "Scan photos from last 7 days"),
                 (bankOnly ? "✓ " : "   ")
-                    + t("เฉพาะอัลบั้มธนาคาร (กันแคปหน้าจอหลุด)", "Bank albums only (skip screenshots)"),
+                    + t(
+                        "เฉพาะอัลบั้มธนาคาร (กันแคปหน้าจอหลุด)",
+                        "Bank albums only (skip screenshots)"),
                 (!bankOnly ? "✓ " : "   ")
-                    + t("ทุกรูปในเครื่อง (รวม Screenshots)", "All device photos (incl. Screenshots)")
+                    + t(
+                        "ทุกรูปในเครื่อง (รวม Screenshots)",
+                        "All device photos (incl. Screenshots)")
               };
               new AlertDialog.Builder(this)
                   .setTitle(t("ตั้งค่าการสแกนสลิป", "Slip scan settings"))
@@ -3844,8 +4087,10 @@ public class Main extends Activity {
         muted(
             ctrl,
             t(
-                "สแกนสลิปธนาคารไทยอัตโนมัติ หรือแชร์ PDF บิลบัตรเครดิตจากแอปธนาคาร / Gmail เข้า จดกัน ได้เลย",
-                "Auto-scans Thai bank slips, or share credit card PDFs directly from bank apps / Gmail to JotGun"),
+                "สแกนสลิปธนาคารไทยอัตโนมัติ หรือแชร์ PDF บิลบัตรเครดิตจากแอปธนาคาร / Gmail เข้า"
+                    + " จดกัน ได้เลย",
+                "Auto-scans Thai bank slips, or share credit card PDFs directly from bank apps /"
+                    + " Gmail to JotGun"),
             12);
         if (slips.contains("since")) {
           boolean bankOnlyNow = slips.getBoolean("bankAlbumsOnly", false);
@@ -3865,8 +4110,10 @@ public class Main extends Activity {
                 ctrl,
                 canReadGallery(this)
                     ? t(
-                        "Android ให้ดูเฉพาะรูปที่เลือก • กดตั้งค่าสแกนแล้วเลือก \"อนุญาตทั้งหมด\" เพื่อสแกนอัตโนมัติ",
-                        "Android only allows selected photos • Tap Scan settings and choose \"Allow all\" to auto-scan new slips")
+                        "Android ให้ดูเฉพาะรูปที่เลือก • กดตั้งค่าสแกนแล้วเลือก \"อนุญาตทั้งหมด\""
+                            + " เพื่อสแกนอัตโนมัติ",
+                        "Android only allows selected photos • Tap Scan settings and choose \"Allow"
+                            + " all\" to auto-scan new slips")
                     : t(
                         "ยังไม่มีสิทธิ์อ่านคลังรูป • กดตั้งค่าสแกน",
                         "No gallery permission • Tap Scan settings"),
@@ -3979,7 +4226,8 @@ public class Main extends Activity {
           }
         }
         if (!pdfDrafts.isEmpty()) {
-          TextView draftHdr = line(body, t("บิลบัตรเครดิตค้างตรวจ", "Saved card bill drafts"), 12.5f);
+          TextView draftHdr =
+              line(body, t("บิลบัตรเครดิตค้างตรวจ", "Saved card bill drafts"), 12.5f);
           draftHdr.setTextColor(0xff46534e);
           draftHdr.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
           draftHdr.setPadding(dp(4), dp(4), dp(4), dp(2));
@@ -4055,7 +4303,8 @@ public class Main extends Activity {
                                     + pend
                                     + " รายการ (รายการที่บันทึกไปแล้วจะไม่ถูกลบ)",
                                 pend
-                                    + " item(s) still pending review (already saved entries will remain intact)."))
+                                    + " item(s) still pending review (already saved entries will"
+                                    + " remain intact)."))
                         .setPositiveButton(
                             t("ลบคิวนี้", "Remove"),
                             (d, w) -> {
@@ -4113,7 +4362,9 @@ public class Main extends Activity {
             Button resumeListBtn =
                 button(
                     dBtns,
-                    pend > 0 ? t("ทำต่อ (ลิสต์) →", "Resume list →") : t("ดูสรุปบิล", "View summary"),
+                    pend > 0
+                        ? t("ทำต่อ (ลิสต์) →", "Resume list →")
+                        : t("ดูสรุปบิล", "View summary"),
                     () -> reviewPdfDraft(ds, false));
             if (pend > 0) {
               ((LinearLayout.LayoutParams) resumeListBtn.getLayoutParams())
@@ -4131,7 +4382,9 @@ public class Main extends Activity {
             TextView slipHdr =
                 line(
                     body,
-                    t("สลิปรูปภาพรอตรวจ (" + inbox.size() + " ใบ)", "Pending slip photos (" + inbox.size() + ")"),
+                    t(
+                        "สลิปรูปภาพรอตรวจ (" + inbox.size() + " ใบ)",
+                        "Pending slip photos (" + inbox.size() + ")"),
                     12.5f);
             slipHdr.setTextColor(0xff46534e);
             slipHdr.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -4206,8 +4459,16 @@ public class Main extends Activity {
             TextView dupNote = new TextView(this);
             dupNote.setText(
                 t(
-                    "⚠ อาจซ้ำกับที่บันทึกแล้ว: " + dupMatch.description + " (" + dupMatch.date + ")",
-                    "⚠ Possible duplicate of: " + dupMatch.description + " (" + dupMatch.date + ")"));
+                    "⚠ อาจซ้ำกับที่บันทึกแล้ว: "
+                        + dupMatch.description
+                        + " ("
+                        + dupMatch.date
+                        + ")",
+                    "⚠ Possible duplicate of: "
+                        + dupMatch.description
+                        + " ("
+                        + dupMatch.date
+                        + ")"));
             dupNote.setTextSize(11.5f);
             dupNote.setTextColor(0xff9c4a00);
             dupNote.setPadding(dp(10), dp(6), dp(10), dp(6));
@@ -4341,7 +4602,8 @@ public class Main extends Activity {
         }
         if (filtered.isEmpty()) {
           LinearLayout empty = card();
-          TextView emptyTv = muted(empty, t("ไม่พบรายการที่ตรงกับตัวกรอง", "No matching entries"), 13.5f);
+          TextView emptyTv =
+              muted(empty, t("ไม่พบรายการที่ตรงกับตัวกรอง", "No matching entries"), 13.5f);
           emptyTv.setGravity(Gravity.CENTER);
         }
         int shown = Math.min(entryLimit, filtered.size());
@@ -4349,7 +4611,8 @@ public class Main extends Activity {
           JSONObject r = filtered.get(idx);
           String type = r.optString("type");
           boolean isInc = "income".equals(type);
-          boolean isSettle = "settlement".equals(type);
+          boolean opening = "opening".equals(type);
+          boolean isSettle = opening || "settlement".equals(type);
           boolean isTrans = "transfer".equals(type);
           String id = r.getString("id");
 
@@ -4412,10 +4675,9 @@ public class Main extends Activity {
                 catName.isEmpty() ? t("รายรับ", "Income") : t("รายรับ • ", "Income • ") + catName,
                 typeBg,
                 typeFg);
-          else if (isSettle)
-            badge(metaRow, t("คืนเงิน", "Settle"), typeBg, typeFg);
-          else if (isTrans)
-            badge(metaRow, t("โอนเอง", "Transfer"), typeBg, typeFg);
+          else if (opening) badge(metaRow, t("ยอดยกมา", "Opening balance"), typeBg, typeFg);
+          else if (isSettle) badge(metaRow, t("คืนเงิน", "Settle"), typeBg, typeFg);
+          else if (isTrans) badge(metaRow, t("โอนเอง", "Transfer"), typeBg, typeFg);
           else
             badge(metaRow, catName.isEmpty() ? t("รายจ่าย", "Expense") : catName, typeBg, typeFg);
           if (Recurring.isRecurringRecordId(r.optString("id"))) {
@@ -4453,6 +4715,7 @@ public class Main extends Activity {
               11.5f);
           outer.addView(rightCol, new LinearLayout.LayoutParams(0, -2, 1));
           c.addView(outer, -1, -2);
+          if (opening) continue;
           if (p.getBoolean("conflict-" + id, false))
             pillButton(
                 c,
@@ -4609,7 +4872,8 @@ public class Main extends Activity {
         dsLp.setMargins(0, dp(10), 0, dp(8));
         grpCard.addView(divSh, dsLp);
 
-        TextView shSub = line(grpCard, t("Google Sheets & ตั้งค่ากลุ่ม", "Google Sheets & Group Settings"), 13);
+        TextView shSub =
+            line(grpCard, t("Google Sheets & ตั้งค่ากลุ่ม", "Google Sheets & Group Settings"), 13);
         shSub.setTextColor(0xff46534e);
         shSub.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
 
@@ -4672,7 +4936,8 @@ public class Main extends Activity {
                         startActivity(
                             new Intent(
                                 Intent.ACTION_VIEW,
-                                Uri.parse("https://docs.google.com/spreadsheets/d/" + aId + "/edit"))));
+                                Uri.parse(
+                                    "https://docs.google.com/spreadsheets/d/" + aId + "/edit"))));
               }
             }
           } catch (Exception ignored) {
@@ -4767,7 +5032,9 @@ public class Main extends Activity {
                             + " app เดิม",
                         "Script does not send categories • Owner must update Code.gs and deploy a"
                             + " new version in the same Web app")
-                    : t("ยังไม่ได้รับหมวด • กดซิงก์อีกครั้ง", "Categories not received yet • Tap Sync again");
+                    : t(
+                        "ยังไม่ได้รับหมวด • กดซิงก์อีกครั้ง",
+                        "Categories not received yet • Tap Sync again");
           } else if ("[]".equals(base)) {
             info =
                 t(
@@ -4811,8 +5078,10 @@ public class Main extends Activity {
         muted(
             aiCard,
             t(
-                "อ่านแบบออฟไลน์ได้เสมอ หากใส่ Gemini API Key จะช่วยอ่านชื่อร้านและเดาหมวดได้แม่นขึ้น (เข้ารหัสเก็บในเครื่อง)",
-                "Offline OCR is always active. Add an optional Gemini API Key for high-accuracy merchant & category detection (encrypted on device)."),
+                "อ่านแบบออฟไลน์ได้เสมอ หากใส่ Gemini API Key"
+                    + " จะช่วยอ่านชื่อร้านและเดาหมวดได้แม่นขึ้น (เข้ารหัสเก็บในเครื่อง)",
+                "Offline OCR is always active. Add an optional Gemini API Key for high-accuracy"
+                    + " merchant & category detection (encrypted on device)."),
             12.5f);
         LinearLayout aiBtns = row();
         if (Gemini.hasKey(this))
@@ -4854,8 +5123,10 @@ public class Main extends Activity {
         muted(
             recCard,
             t(
-                "ตั้งเงินเดือน ผ่อนรถ หรือค่าใช้จ่ายประจำ (เลือกลงอัตโนมัติต้นเดือนหรือรอยืนยันเมื่อถึงวัน)",
-                "Schedule salary, installments, or fixed bills (auto-post monthly or confirm when due)"),
+                "ตั้งเงินเดือน ผ่อนรถ หรือค่าใช้จ่ายประจำ"
+                    + " (เลือกลงอัตโนมัติต้นเดือนหรือรอยืนยันเมื่อถึงวัน)",
+                "Schedule salary, installments, or fixed bills (auto-post monthly or confirm when"
+                    + " due)"),
             12);
         LinearLayout recBtnRow = row();
         tonalButton(
@@ -4920,7 +5191,9 @@ public class Main extends Activity {
         if (!skippedPlans.isEmpty()) {
           subtleButton(
               pdfBtns,
-              t("แผนผ่อนที่ข้าม (" + skippedPlans.size() + ")", "Skipped plans (" + skippedPlans.size() + ")"),
+              t(
+                  "แผนผ่อนที่ข้าม (" + skippedPlans.size() + ")",
+                  "Skipped plans (" + skippedPlans.size() + ")"),
               this::manageSkippedPlansDialog);
         }
         pdfCard.addView(pdfBtns, -1, -2);
@@ -4947,7 +5220,8 @@ public class Main extends Activity {
         muted(
             about,
             t(
-                "รูปอยู่ในเครื่องเท่านั้น (ยกเว้นเมื่อเปิดโหมด AI อ่านสลิป) • แชร์ข้อมูลรายการผ่านชีตเมื่อเชื่อมต่อแล้ว\n"
+                "รูปอยู่ในเครื่องเท่านั้น (ยกเว้นเมื่อเปิดโหมด AI อ่านสลิป) •"
+                    + " แชร์ข้อมูลรายการผ่านชีตเมื่อเชื่อมต่อแล้ว\n"
                     + "Slip = สแกนสลิป  •  App = กรอกเอง  •  Sheet = เพิ่มในชีต",
                 "Images stay on device (unless AI slip mode is enabled) • Entries sync via Sheets\n"
                     + "Slip = Scanned  •  App = Manual  •  Sheet = Added in Sheet"),
@@ -4981,7 +5255,8 @@ public class Main extends Activity {
 
     return new ArrayList<>(
         Arrays.asList(
-            prefs.getString("categories", "อาหาร\nเดินทาง\nของใช้\nที่พัก\nสุขภาพ\nช้อปปิ้ง\nอื่น ๆ")
+            prefs
+                .getString("categories", "อาหาร\nเดินทาง\nของใช้\nที่พัก\nสุขภาพ\nช้อปปิ้ง\nอื่น ๆ")
                 .split("\n")));
   }
 
@@ -5312,8 +5587,10 @@ public class Main extends Activity {
     muted(
         l,
         t(
-            "รับ API Key ฟรีได้ที่ aistudio.google.com • คีย์จะถูกเข้ารหัสเก็บในเครื่องนี้เท่านั้น (เว้นว่างแล้วกดบันทึกเพื่อลบคีย์)",
-            "Get a free API key at aistudio.google.com • Stored encrypted on this device only (leave blank and save to remove)."),
+            "รับ API Key ฟรีได้ที่ aistudio.google.com • คีย์จะถูกเข้ารหัสเก็บในเครื่องนี้เท่านั้น"
+                + " (เว้นว่างแล้วกดบันทึกเพื่อลบคีย์)",
+            "Get a free API key at aistudio.google.com • Stored encrypted on this device only"
+                + " (leave blank and save to remove)."),
         12.5f);
     EditText input = field(l, "Gemini API Key", Gemini.loadKey(this));
     input.setInputType(
@@ -5329,8 +5606,12 @@ public class Main extends Activity {
                 Gemini.saveKey(this, str(input));
                 toast(
                     Gemini.isEnabled(this)
-                        ? t("บันทึก Gemini API Key และเปิดโหมด AI แล้ว ✨", "Saved Gemini API Key & enabled AI ✨")
-                        : t("ลบ Gemini API Key แล้ว (ใช้ออฟไลน์)", "Removed Gemini API Key (offline mode)"));
+                        ? t(
+                            "บันทึก Gemini API Key และเปิดโหมด AI แล้ว ✨",
+                            "Saved Gemini API Key & enabled AI ✨")
+                        : t(
+                            "ลบ Gemini API Key แล้ว (ใช้ออฟไลน์)",
+                            "Removed Gemini API Key (offline mode)"));
                 render();
                 if (Gemini.isEnabled(this)) scan(null);
               } catch (Exception ex) {
@@ -5495,7 +5776,8 @@ public class Main extends Activity {
             muted(
                 emp,
                 t(
-                    "กด \"＋ เพิ่ม\" ด้านบน เพื่อตั้งเงินเดือน ผ่อนรถ ค่าเน็ต หรือรายการที่โอนอัตโนมัติทุกเดือน",
+                    "กด \"＋ เพิ่ม\" ด้านบน เพื่อตั้งเงินเดือน ผ่อนรถ ค่าเน็ต"
+                        + " หรือรายการที่โอนอัตโนมัติทุกเดือน",
                     "Tap \"＋ Add\" above to schedule salary, car installments, or monthly bills"),
                 12.5f);
             return;
@@ -5583,7 +5865,8 @@ public class Main extends Activity {
               TextView pLeft = new TextView(this);
               pLeft.setText(
                   completed
-                      ? t("ผ่อนครบแล้ว ✓ (" + r.totalInstallments + "/" + r.totalInstallments + ")",
+                      ? t(
+                          "ผ่อนครบแล้ว ✓ (" + r.totalInstallments + "/" + r.totalInstallments + ")",
                           "Completed ✓ (" + r.totalInstallments + "/" + r.totalInstallments + ")")
                       : t(
                           "งวดถัดไป " + r.nextInstallment + " / " + r.totalInstallments,
@@ -5634,7 +5917,8 @@ public class Main extends Activity {
                     ? t("ครบกำหนดแล้ว", "Completed")
                     : (nextYm != null
                         ? t("ถัดไป ", "Next ")
-                            + shortThaiDate(Recurring.scheduledDate(nextYm, r.dayOfMonth, r.endOfMonth))
+                            + shortThaiDate(
+                                Recurring.scheduledDate(nextYm, r.dayOfMonth, r.endOfMonth))
                         : "");
             badge(foot, nextLabel, 0xffe6f4ef, 0xff006b5b);
             foot.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
@@ -5650,7 +5934,8 @@ public class Main extends Activity {
                       LocalDate sched = Recurring.scheduledDate(nextYm, r.dayOfMonth, r.endOfMonth);
                       String recId = Recurring.recordId(r.id, nextYm);
                       int inst = r.totalInstallments > 0 ? r.nextInstallment : 0;
-                      String desc = Recurring.formattedDescription(r.description, inst, r.totalInstallments);
+                      String desc =
+                          Recurring.formattedDescription(r.description, inst, r.totalInstallments);
                       Recurring.DueItem dueNow =
                           new Recurring.DueItem(r, nextYm, sched, recId, inst, desc);
                       edit(buildRecurringRecord(dueNow, p), () -> rebuild[0].run());
@@ -5747,7 +6032,10 @@ public class Main extends Activity {
     topBar.addView(backBtn, bLp);
 
     TextView hdr = new TextView(this);
-    hdr.setText(isEdit ? t("แก้ไขรายการประจำ", "Edit recurring rule") : t("เพิ่มรายการประจำ", "Add recurring rule"));
+    hdr.setText(
+        isEdit
+            ? t("แก้ไขรายการประจำ", "Edit recurring rule")
+            : t("เพิ่มรายการประจำ", "Add recurring rule"));
     hdr.setTextSize(17);
     hdr.setTextColor(0xff141d1a);
     hdr.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
@@ -5826,7 +6114,11 @@ public class Main extends Activity {
 
     // Card 2: Schedule (Free day 1-31 / EOM, Mode, Installments, Live Preview)
     LinearLayout c2 = sheetCard(l);
-    TextView schLbl = line(c2, t("ลงทุกวันที่ (เลือกได้อิสระ 1–31)", "Day of month (1–31 or End of month)"), 12.5f);
+    TextView schLbl =
+        line(
+            c2,
+            t("ลงทุกวันที่ (เลือกได้อิสระ 1–31)", "Day of month (1–31 or End of month)"),
+            12.5f);
     schLbl.setTextColor(0xff46534e);
     schLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
 
@@ -5941,7 +6233,9 @@ public class Main extends Activity {
         field(
             curCol,
             t("งวดถัดไป (งวดที่)", "Next installment #"),
-            (isEdit && draft.totalInstallments > 0) ? String.valueOf(Math.max(1, draft.nextInstallment)) : "");
+            (isEdit && draft.totalInstallments > 0)
+                ? String.valueOf(Math.max(1, draft.nextInstallment))
+                : "");
     curInstEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
     curInstEt.setHint(t("เช่น 1, 13", "e.g. 1, 13"));
     LinearLayout.LayoutParams ccl = new LinearLayout.LayoutParams(0, -2, 1);
@@ -6042,7 +6336,11 @@ public class Main extends Activity {
           }
 
           dayStepper.setAlpha(draft.endOfMonth ? 0.45f : 1f);
-          style(eomBtn, draft.endOfMonth ? 0xff006b5b : 0xfff4f8f6, 14, draft.endOfMonth ? 0 : 0xffd9e5e0);
+          style(
+              eomBtn,
+              draft.endOfMonth ? 0xff006b5b : 0xfff4f8f6,
+              14,
+              draft.endOfMonth ? 0 : 0xffd9e5e0);
           eomBtn.setTextColor(draft.endOfMonth ? 0xffffffff : 0xff141d1a);
           for (int i = 0; i < qDayVals.length; i++) {
             boolean on = !draft.endOfMonth && qDayVals[i] == draft.dayOfMonth;
@@ -6053,17 +6351,21 @@ public class Main extends Activity {
 
           style(autoModeBtn, draft.autoPost ? 0xff006b5b : 0x00000000, 14, 0);
           autoModeBtn.setTextColor(draft.autoPost ? 0xffffffff : 0xff46534e);
-          autoModeBtn.setTypeface(Typeface.DEFAULT, draft.autoPost ? Typeface.BOLD : Typeface.NORMAL);
+          autoModeBtn.setTypeface(
+              Typeface.DEFAULT, draft.autoPost ? Typeface.BOLD : Typeface.NORMAL);
           style(confModeBtn, !draft.autoPost ? 0xff006b5b : 0x00000000, 14, 0);
           confModeBtn.setTextColor(!draft.autoPost ? 0xffffffff : 0xff46534e);
-          confModeBtn.setTypeface(Typeface.DEFAULT, !draft.autoPost ? Typeface.BOLD : Typeface.NORMAL);
+          confModeBtn.setTypeface(
+              Typeface.DEFAULT, !draft.autoPost ? Typeface.BOLD : Typeface.NORMAL);
 
           style(foreverBtn, !limitedMode[0] ? 0xff006b5b : 0x00000000, 14, 0);
           foreverBtn.setTextColor(!limitedMode[0] ? 0xffffffff : 0xff46534e);
-          foreverBtn.setTypeface(Typeface.DEFAULT, !limitedMode[0] ? Typeface.BOLD : Typeface.NORMAL);
+          foreverBtn.setTypeface(
+              Typeface.DEFAULT, !limitedMode[0] ? Typeface.BOLD : Typeface.NORMAL);
           style(limitedBtn, limitedMode[0] ? 0xff006b5b : 0x00000000, 14, 0);
           limitedBtn.setTextColor(limitedMode[0] ? 0xffffffff : 0xff46534e);
-          limitedBtn.setTypeface(Typeface.DEFAULT, limitedMode[0] ? Typeface.BOLD : Typeface.NORMAL);
+          limitedBtn.setTypeface(
+              Typeface.DEFAULT, limitedMode[0] ? Typeface.BOLD : Typeface.NORMAL);
           instInputs.setVisibility(limitedMode[0] ? View.VISIBLE : View.GONE);
 
           payerLbl.setText(isInc ? t("เข้าบัญชีใคร", "Received by") : t("คนจ่าย", "Paid by"));
@@ -6116,8 +6418,12 @@ public class Main extends Activity {
           LocalDate nextDate = Recurring.scheduledDate(nextYm, draft.dayOfMonth, draft.endOfMonth);
           String modeNote =
               draft.autoPost
-                  ? t("ลงอัตโนมัติต้นเดือน (รวมใน Chart ทันที)", "Auto-posts at start of month (included in Chart)")
-                  : t("แจ้งรอยืนยันเมื่อถึงวันที่ " + shortThaiDate(nextDate), "Prompts to confirm on " + shortThaiDate(nextDate));
+                  ? t(
+                      "ลงอัตโนมัติต้นเดือน (รวมใน Chart ทันที)",
+                      "Auto-posts at start of month (included in Chart)")
+                  : t(
+                      "แจ้งรอยืนยันเมื่อถึงวันที่ " + shortThaiDate(nextDate),
+                      "Prompts to confirm on " + shortThaiDate(nextDate));
           previewTv.setText(
               t("ตัวอย่างรอบถัดไป: ", "Next preview: ")
                   + sampleTitle
@@ -6244,7 +6550,10 @@ public class Main extends Activity {
             String[] splitErr = {""};
             String sp = splitCtrl.buildSplitOrError(amtCents, splitErr);
             if (sp.isEmpty()) {
-              toast(splitErr[0].isEmpty() ? t("เลือกผู้ร่วมหาร", "Select split members") : splitErr[0]);
+              toast(
+                  splitErr[0].isEmpty()
+                      ? t("เลือกผู้ร่วมหาร", "Select split members")
+                      : splitErr[0]);
               return;
             }
             draft.split = sp;
@@ -6300,6 +6609,10 @@ public class Main extends Activity {
   }
 
   void edit(JSONObject r, Runnable onSaved) {
+    if ("opening".equals(r.optString("type"))) {
+      toast(t("ยอดยกมา • ดูในชีต", "Opening balance • View in Sheets"));
+      return;
+    }
     boolean slip = r.has("photo"), existing = r.has("id");
     boolean isReceipt = r.optBoolean("receipt", false);
     String origin = source(r.optString("source"), slip);
@@ -6368,9 +6681,13 @@ public class Main extends Activity {
           badge(
               topBar,
               isReceipt
-                  ? (aiParsed[0] ? t("ใบเสร็จ • AI ✨", "Receipt • AI ✨") : t("จากใบเสร็จ", "Receipt"))
+                  ? (aiParsed[0]
+                      ? t("ใบเสร็จ • AI ✨", "Receipt • AI ✨")
+                      : t("จากใบเสร็จ", "Receipt"))
                   : slip
-                      ? (aiParsed[0] ? t("จากสลิป • AI ✨", "Slip • AI ✨") : t("จากสลิป", "From slip"))
+                      ? (aiParsed[0]
+                          ? t("จากสลิป • AI ✨", "Slip • AI ✨")
+                          : t("จากสลิป", "From slip"))
                       : "Sheet".equals(origin) ? t("จากชีต", "Sheet") : t("กรอกเอง", "Manual"),
               isReceipt ? 0xffe6f4ef : (slip ? 0xffefe8fb : 0xffe6f4ef),
               isReceipt ? 0xff006b5b : (slip ? 0xff6246b0 : 0xff006b5b));
@@ -6432,8 +6749,11 @@ public class Main extends Activity {
       TextView instWarn = new TextView(this);
       instWarn.setText(
           t(
-              "💡 ใบเสร็จนี้ดูเหมือนรายการผ่อนชำระ • หากตั้งใจนำเข้าค่างวดรายเดือนจากบิลบัตร PDF อยู่แล้ว ไม่ควรบันทึกยอดเต็มซ้ำที่นี่",
-              "💡 This receipt looks like an installment plan • If you plan to import monthly installments from your card PDF statement, avoid recording the full total here."));
+              "💡 ใบเสร็จนี้ดูเหมือนรายการผ่อนชำระ • หากตั้งใจนำเข้าค่างวดรายเดือนจากบิลบัตร PDF"
+                  + " อยู่แล้ว ไม่ควรบันทึกยอดเต็มซ้ำที่นี่",
+              "💡 This receipt looks like an installment plan • If you plan to import monthly"
+                  + " installments from your card PDF statement, avoid recording the full total"
+                  + " here."));
       instWarn.setTextSize(12);
       instWarn.setTextColor(0xff9c4a00);
       instWarn.setPadding(dp(12), dp(9), dp(12), dp(9));
@@ -6965,10 +7285,12 @@ public class Main extends Activity {
 
           style(rForeverBtn, !recLimitedRef[0] ? 0xff006b5b : 0x00000000, 12, 0);
           rForeverBtn.setTextColor(!recLimitedRef[0] ? 0xffffffff : 0xff46534e);
-          rForeverBtn.setTypeface(Typeface.DEFAULT, !recLimitedRef[0] ? Typeface.BOLD : Typeface.NORMAL);
+          rForeverBtn.setTypeface(
+              Typeface.DEFAULT, !recLimitedRef[0] ? Typeface.BOLD : Typeface.NORMAL);
           style(rLimitedBtn, recLimitedRef[0] ? 0xff006b5b : 0x00000000, 12, 0);
           rLimitedBtn.setTextColor(recLimitedRef[0] ? 0xffffffff : 0xff46534e);
-          rLimitedBtn.setTypeface(Typeface.DEFAULT, recLimitedRef[0] ? Typeface.BOLD : Typeface.NORMAL);
+          rLimitedBtn.setTypeface(
+              Typeface.DEFAULT, recLimitedRef[0] ? Typeface.BOLD : Typeface.NORMAL);
           rInstRow.setVisibility(recLimitedRef[0] ? View.VISIBLE : View.GONE);
 
           LocalDate thisDay = LocalDate.now();
@@ -6977,7 +7299,8 @@ public class Main extends Activity {
           } catch (Exception ignored) {
           }
           LocalDate nextMonthDate =
-              Recurring.scheduledDate(YearMonth.from(thisDay).plusMonths(1), recDayRef[0], recEomRef[0]);
+              Recurring.scheduledDate(
+                  YearMonth.from(thisDay).plusMonths(1), recDayRef[0], recEomRef[0]);
           String modeTxt =
               recAutoRef[0] ? t("ลงอัตโนมัติ ", "Auto-posts ") : t("รอยืนยัน ", "Confirm on ");
           int curI = 1, maxI = 0;
@@ -6995,15 +7318,49 @@ public class Main extends Activity {
             if (curI >= maxI) {
               rNoteTv.setText(
                   t(
-                      "✓ งวดนี้ (" + curI + "/" + maxI + ") ลงวันที่ " + shortThaiDate(thisDay) + "\n• เป็นงวดสุดท้าย ไม่สร้างรอบถัดไป",
-                      "✓ This (" + curI + "/" + maxI + ") on " + shortThaiDate(thisDay) + "\n• Final installment, won't repeat"));
+                      "✓ งวดนี้ ("
+                          + curI
+                          + "/"
+                          + maxI
+                          + ") ลงวันที่ "
+                          + shortThaiDate(thisDay)
+                          + "\n• เป็นงวดสุดท้าย ไม่สร้างรอบถัดไป",
+                      "✓ This ("
+                          + curI
+                          + "/"
+                          + maxI
+                          + ") on "
+                          + shortThaiDate(thisDay)
+                          + "\n• Final installment, won't repeat"));
             } else {
               rNoteTv.setText(
                   t(
-                      "✓ งวดนี้ (" + curI + "/" + maxI + ") ลงวันที่ " + shortThaiDate(thisDay)
-                          + "\n• งวดถัดไป (" + (curI + 1) + "/" + maxI + ") " + modeTxt + shortThaiDate(nextMonthDate),
-                      "✓ This (" + curI + "/" + maxI + ") on " + shortThaiDate(thisDay)
-                          + "\n• Next (" + (curI + 1) + "/" + maxI + ") " + modeTxt + shortThaiDate(nextMonthDate)));
+                      "✓ งวดนี้ ("
+                          + curI
+                          + "/"
+                          + maxI
+                          + ") ลงวันที่ "
+                          + shortThaiDate(thisDay)
+                          + "\n• งวดถัดไป ("
+                          + (curI + 1)
+                          + "/"
+                          + maxI
+                          + ") "
+                          + modeTxt
+                          + shortThaiDate(nextMonthDate),
+                      "✓ This ("
+                          + curI
+                          + "/"
+                          + maxI
+                          + ") on "
+                          + shortThaiDate(thisDay)
+                          + "\n• Next ("
+                          + (curI + 1)
+                          + "/"
+                          + maxI
+                          + ") "
+                          + modeTxt
+                          + shortThaiDate(nextMonthDate)));
             }
           } else if (recLimitedRef[0]) {
             rNoteTv.setText(
@@ -7013,10 +7370,18 @@ public class Main extends Activity {
           } else {
             rNoteTv.setText(
                 t(
-                    "✓ งวดนี้ลงวันที่ " + shortThaiDate(thisDay)
-                        + "\n• รอบถัดไป " + modeTxt + shortThaiDate(nextMonthDate) + " (ทำซ้ำเรื่อยๆ)",
-                    "✓ This entry on " + shortThaiDate(thisDay)
-                        + "\n• Next " + modeTxt + shortThaiDate(nextMonthDate) + " (repeats monthly)"));
+                    "✓ งวดนี้ลงวันที่ "
+                        + shortThaiDate(thisDay)
+                        + "\n• รอบถัดไป "
+                        + modeTxt
+                        + shortThaiDate(nextMonthDate)
+                        + " (ทำซ้ำเรื่อยๆ)",
+                    "✓ This entry on "
+                        + shortThaiDate(thisDay)
+                        + "\n• Next "
+                        + modeTxt
+                        + shortThaiDate(nextMonthDate)
+                        + " (repeats monthly)"));
           }
         };
 
@@ -7201,8 +7566,10 @@ public class Main extends Activity {
           bahtPrefix.setTextColor(isInc ? 0xff0f8a5f : 0xff006b5b);
           amount.setTextColor(isInc ? 0xff0f8a5f : 0xff141d1a);
           style(amtWrap, isInc ? 0xfff3fbf7 : 0xfff7faf8, 16, isInc ? 0xff0f8a5f : 0xffd9e5e0);
-          destLbl.setText(isInc ? t("ที่มา / ผู้โอน", "Source / From") : t("ร้านค้า / ปลายทาง", "Merchant"));
-          catLbl.setText(isInc ? t("หมวดหมู่รายรับ", "Income category") : t("หมวดหมู่", "Category"));
+          destLbl.setText(
+              isInc ? t("ที่มา / ผู้โอน", "Source / From") : t("ร้านค้า / ปลายทาง", "Merchant"));
+          catLbl.setText(
+              isInc ? t("หมวดหมู่รายรับ", "Income category") : t("หมวดหมู่", "Category"));
           payerLbl.setText(isInc ? t("เข้าบัญชีใคร", "Received by") : t("คนจ่าย", "Paid by"));
           methLbl.setText(isInc ? t("รับทาง", "Received via") : t("จ่ายด้วย", "Paid via"));
           style(saveBtn, isInc ? 0xff0f8a5f : 0xff006b5b, 20, 0);
@@ -7244,19 +7611,29 @@ public class Main extends Activity {
           if (isInc) {
             selfBanner.setText(
                 t(
-                    "✓ บันทึกเป็นรายรับส่วนตัวของ " + selectedPayer[0] + " • ไม่กระทบยอด \"ยอดรอเคลียร์\"",
-                    "✓ Saved as personal income for " + selectedPayer[0] + " • Does not affect group settlements"));
+                    "✓ บันทึกเป็นรายรับส่วนตัวของ "
+                        + selectedPayer[0]
+                        + " • ไม่กระทบยอด \"ยอดรอเคลียร์\"",
+                    "✓ Saved as personal income for "
+                        + selectedPayer[0]
+                        + " • Does not affect group settlements"));
             style(selfBanner, 0xffedf8f3, 16, 0xffbde5d2);
             selfBanner.setTextColor(0xff0c724e);
           } else {
             selfBanner.setText(
                 billPayHint
                     ? t(
-                        "ตรวจพบสลิปจ่ายบิลบัตรเครดิต • แนะนำตั้งเป็นโอนเองเพื่อไม่ให้นับซ้ำกับรายการรูดบัตร",
-                        "Credit card bill payment detected • Suggested as Transfer to avoid double-counting card charges")
+                        "ตรวจพบสลิปจ่ายบิลบัตรเครดิต •"
+                            + " แนะนำตั้งเป็นโอนเองเพื่อไม่ให้นับซ้ำกับรายการรูดบัตร",
+                        "Credit card bill payment detected • Suggested as Transfer to avoid"
+                            + " double-counting card charges")
                     : t(
-                        "ย้ายเงินระหว่างบัญชีของ " + selectedPayer[0] + " • ไม่นับรวมในรายจ่ายและยอดค้าง",
-                        "Own-account transfer for " + selectedPayer[0] + " • Excluded from expenses and balances"));
+                        "ย้ายเงินระหว่างบัญชีของ "
+                            + selectedPayer[0]
+                            + " • ไม่นับรวมในรายจ่ายและยอดค้าง",
+                        "Own-account transfer for "
+                            + selectedPayer[0]
+                            + " • Excluded from expenses and balances"));
             style(selfBanner, 0xfff0f7f4, 16, 0xffcdeee4);
             selfBanner.setTextColor(0xff23433b);
           }
@@ -7296,7 +7673,8 @@ public class Main extends Activity {
             receiptItemsBox.setVisibility(View.GONE);
             return;
           }
-          if (receiptItemAssignRef[0] == null || receiptItemAssignRef[0].length != itemsArr.length()) {
+          if (receiptItemAssignRef[0] == null
+              || receiptItemAssignRef[0].length != itemsArr.length()) {
             receiptItemAssignRef[0] = new int[itemsArr.length()];
           }
           int[] assigns = receiptItemAssignRef[0];
@@ -7323,12 +7701,20 @@ public class Main extends Activity {
               if (svInfo.length() > 0) svInfo.append(" • ");
               svInfo.append("VAT ฿").append(receiptVatRef[0]);
             }
-            TextView svTv = muted(receiptItemsBox, svInfo.toString() + t(" (เฉลี่ยตามสัดส่วนอัตโนมัติ)", " (auto-prorated)"), 11);
+            TextView svTv =
+                muted(
+                    receiptItemsBox,
+                    svInfo.toString() + t(" (เฉลี่ยตามสัดส่วนอัตโนมัติ)", " (auto-prorated)"),
+                    11);
             svTv.setPadding(0, dp(2), 0, dp(4));
           }
 
-          int[] memberBgs = {0xffe6f4ef, 0xffefe8fb, 0xfffff3e0, 0xffe8f0fe, 0xfffce8ec, 0xffe0f2f1};
-          int[] memberFgs = {0xff006b5b, 0xff6246b0, 0xffb25000, 0xff1a56db, 0xffad1457, 0xff00695c};
+          int[] memberBgs = {
+            0xffe6f4ef, 0xffefe8fb, 0xfffff3e0, 0xffe8f0fe, 0xfffce8ec, 0xffe0f2f1
+          };
+          int[] memberFgs = {
+            0xff006b5b, 0xff6246b0, 0xffb25000, 0xff1a56db, 0xffad1457, 0xff00695c
+          };
 
           for (int k = 0; k < itemsArr.length(); k++) {
             JSONObject itObj = itemsArr.optJSONObject(k);
@@ -7398,7 +7784,11 @@ public class Main extends Activity {
           LinearLayout footRow = row();
           footRow.setPadding(0, dp(4), 0, 0);
           TextView copyNoteBtn =
-              badge(footRow, t("📝 ใส่รายการในโน้ต", "📝 Copy items to note"), 0xffffffff, 0xff005144);
+              badge(
+                  footRow,
+                  t("📝 ใส่รายการในโน้ต", "📝 Copy items to note"),
+                  0xffffffff,
+                  0xff005144);
           copyNoteBtn.setOnClickListener(
               v -> {
                 StringBuilder sb = new StringBuilder();
@@ -7517,15 +7907,14 @@ public class Main extends Activity {
                     }
                     String[] splitErr = {""};
                     String mergedSplit =
-                        typeIdx[0] == 0
-                            ? splitCtrl.buildSplitOrError(finalAmtCents, splitErr)
-                            : "";
+                        typeIdx[0] == 0 ? splitCtrl.buildSplitOrError(finalAmtCents, splitErr) : "";
                     if (!mergedSplit.isEmpty() && Group.isCustomSplit(mergedSplit)) {
                       existObj.put("split", mergedSplit);
                     }
                     if (!str(note).isEmpty()) {
                       String oldNote = existObj.optString("note", "");
-                      existObj.put("note", oldNote.isEmpty() ? str(note) : oldNote + " | " + str(note));
+                      existObj.put(
+                          "note", oldNote.isEmpty() ? str(note) : oldNote + " | " + str(note));
                     }
                     existObj.put("change", UUID.randomUUID().toString());
                     SharedPreferences.Editor ged = gp.edit();
@@ -7539,7 +7928,10 @@ public class Main extends Activity {
                     dlg.dismiss();
                     render();
                     if (match.groupId.equals(Groups.activeId(this))) sync();
-                    toast(t("รวมรายละเอียดใบเสร็จเข้าตัวเดิมแล้ว", "Merged receipt into existing entry"));
+                    toast(
+                        t(
+                            "รวมรายละเอียดใบเสร็จเข้าตัวเดิมแล้ว",
+                            "Merged receipt into existing entry"));
                   } catch (Exception ex) {
                     toast(t("รวมรายการไม่สำเร็จ", "Failed to merge"));
                   }
@@ -7726,7 +8118,8 @@ public class Main extends Activity {
             String methodVal = selfTransfer ? "โอนเงิน" : selectedMethod[0];
             String savedType =
                 isInc ? "income" : (selfTransfer ? "transfer" : (repay ? "settlement" : "expense"));
-            String savedBank = "เงินสด".equals(methodVal) ? "" : banks[bank.getSelectedItemPosition()];
+            String savedBank =
+                "เงินสด".equals(methodVal) ? "" : banks[bank.getSelectedItemPosition()];
             String savedCat = (repay || selfTransfer) ? "" : selectedCat[0];
             String savedAmt = java.math.BigDecimal.valueOf(cents(str(amount)), 2).toPlainString();
             String savedDesc = str(title);
@@ -7736,11 +8129,13 @@ public class Main extends Activity {
               int curI = 1, maxI = 0;
               if (recLimitedRef[0]) {
                 try {
-                  if (!str(rCurInstEt).isEmpty()) curI = Math.max(1, Integer.parseInt(str(rCurInstEt)));
+                  if (!str(rCurInstEt).isEmpty())
+                    curI = Math.max(1, Integer.parseInt(str(rCurInstEt)));
                 } catch (Exception ignored) {
                 }
                 try {
-                  if (!str(rMaxInstEt).isEmpty()) maxI = Math.max(0, Integer.parseInt(str(rMaxInstEt)));
+                  if (!str(rMaxInstEt).isEmpty())
+                    maxI = Math.max(0, Integer.parseInt(str(rMaxInstEt)));
                 } catch (Exception ignored) {
                 }
                 if (maxI <= 0) {
@@ -7796,6 +8191,7 @@ public class Main extends Activity {
                     .put("status", cancel.isChecked() ? "void" : "active")
                     .put("version", r.optString("version"))
                     .put("change", UUID.randomUUID().toString());
+            j.put("_sheet", dst.getString("sheet", null));
             SharedPreferences.Editor e = dst.edit().putString("out-" + saveId, j.toString());
             if (slip) e.putString("receipt-" + saveId, r.optString("photo"));
             String destKey = destinationKey(str(destination));
@@ -7831,9 +8227,7 @@ public class Main extends Activity {
                     : t("บันทึกแล้ว", "Saved"));
           } catch (Exception ex) {
             toast(
-                t(
-                    "กรุณาตรวจชื่อรายการ ยอดเงิน และวันที่",
-                    "Please check title, amount, and date"));
+                t("กรุณาตรวจชื่อรายการ ยอดเงิน และวันที่", "Please check title, amount, and date"));
           }
         });
   }
@@ -7926,8 +8320,10 @@ public class Main extends Activity {
     muted(
         l,
         t(
-            "รายการผ่อนเหล่านี้จะถูกติ๊กออกอัตโนมัติในรอบบิลถัดไป เพราะนับยอดเต็มไปแล้ว แตะลบหากต้องการนำเข้าใหม่",
-            "These installment plans auto-skip in future PDFs because the full amount was already recorded. Tap remove to re-enable."),
+            "รายการผ่อนเหล่านี้จะถูกติ๊กออกอัตโนมัติในรอบบิลถัดไป เพราะนับยอดเต็มไปแล้ว"
+                + " แตะลบหากต้องการนำเข้าใหม่",
+            "These installment plans auto-skip in future PDFs because the full amount was already"
+                + " recorded. Tap remove to re-enable."),
         12.5f);
     Dialog[] holder = {null};
     for (Map.Entry<String, String> en : plans.entrySet()) {
@@ -7972,7 +8368,8 @@ public class Main extends Activity {
     AlertDialog loading =
         new AlertDialog.Builder(this)
             .setTitle(t("กำลังเปิดไฟล์ PDF", "Opening PDF"))
-            .setMessage(name + "\n" + t("กำลังลองปลดล็อกด้วยรหัสที่จำไว้…", "Trying saved passwords…"))
+            .setMessage(
+                name + "\n" + t("กำลังลองปลดล็อกด้วยรหัสที่จำไว้…", "Trying saved passwords…"))
             .setCancelable(false)
             .show();
     photos.execute(
@@ -8011,7 +8408,8 @@ public class Main extends Activity {
     l.setPadding(dp(18), dp(12), dp(18), dp(8));
     muted(l, fileName, 12.5f);
     if (wrongAttempt) {
-      TextView err = line(l, t("รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่", "Wrong password, please try again"), 13);
+      TextView err =
+          line(l, t("รหัสผ่านไม่ถูกต้อง กรุณาลองใหม่", "Wrong password, please try again"), 13);
       err.setTextColor(0xffba1a1a);
       err.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
     }
@@ -8067,7 +8465,8 @@ public class Main extends Activity {
     drawBanks[0].run();
 
     CheckBox remember = new CheckBox(this);
-    remember.setText(t("จำรหัสผ่านนี้ไว้ (เข้ารหัสในเครื่อง)", "Remember password (encrypted on-device)"));
+    remember.setText(
+        t("จำรหัสผ่านนี้ไว้ (เข้ารหัสในเครื่อง)", "Remember password (encrypted on-device)"));
     remember.setChecked(true);
     l.addView(remember);
 
@@ -8212,7 +8611,9 @@ public class Main extends Activity {
                 aiReady
                     ? t(
                         "✨ กำลังใช้ Gemini AI อ่านรายการทั้งหมด (" + unlocked.pageCount + " หน้า)…",
-                        "✨ Reading all transactions with Gemini AI (" + unlocked.pageCount + " pages)…")
+                        "✨ Reading all transactions with Gemini AI ("
+                            + unlocked.pageCount
+                            + " pages)…")
                     : t(
                         "กำลังดึงรายการจากไฟล์ PDF แบบออฟไลน์…",
                         "Extracting transactions offline from PDF…"))
@@ -8264,7 +8665,8 @@ public class Main extends Activity {
                     unlocked.structuredText,
                     fileName,
                     LocalDate.now().getYear());
-            if (issuer.isEmpty()) issuer = Statements.detectCardIssuer(unlocked.extractedText, fileName);
+            if (issuer.isEmpty())
+              issuer = Statements.detectCardIssuer(unlocked.extractedText, fileName);
             stmtTotals =
                 Statements.extractStatementTotals(unlocked.extractedText, unlocked.structuredText);
             checksum = Statements.verifyChecksum(parsed, stmtTotals);
@@ -8304,7 +8706,8 @@ public class Main extends Activity {
                   return;
                 }
                 if (!finalUsedAi && !finalAiErr.isEmpty()) {
-                  toast(t("เรียก AI ไม่สำเร็จ สลับใช้ออฟไลน์แล้ว", "AI failed; used offline parser"));
+                  toast(
+                      t("เรียก AI ไม่สำเร็จ สลับใช้ออฟไลน์แล้ว", "AI failed; used offline parser"));
                 }
                 SharedPreferences initPrefs = Groups.prefs(this, initialGroupId);
                 List<String> initMembers = Arrays.asList(names(initPrefs));
@@ -8436,6 +8839,7 @@ public class Main extends Activity {
                   .put("status", "active")
                   .put("version", "")
                   .put("change", UUID.randomUUID().toString());
+          j.put("_sheet", dst.getString("sheet", null));
           ed.putString("out-" + id, j.toString());
           ed.putString("dest:" + id, mr.item.description);
           String dk = destinationKey(mr.item.description);
@@ -8494,7 +8898,8 @@ public class Main extends Activity {
             .append(t("อัปเดตยอด " + updatedCnt, "Updated " + updatedCnt));
       if (skippedPlansCnt > 0)
         msg.append(msg.length() > 0 ? " • " : "")
-            .append(t("จำแผนผ่อน " + skippedPlansCnt, "Remembered " + skippedPlansCnt + " plan(s)"));
+            .append(
+                t("จำแผนผ่อน " + skippedPlansCnt, "Remembered " + skippedPlansCnt + " plan(s)"));
       return msg.toString();
     } catch (Exception ex) {
       toast(t("บันทึกไม่สำเร็จ กรุณาลองใหม่", "Save failed, please try again"));
@@ -8825,8 +9230,7 @@ public class Main extends Activity {
             style(modeToggleBtn, 0xffffffff, 18, 0xffcfe0d9);
           } else {
             hTitle.setText(t("บิลบัตร • ", "Card bill • ") + ds.issuer);
-            hSub.setText(
-                t("Auto-save คิวค้างไว้ตลอด • ", "Auto-saved draft • ") + ds.fileName);
+            hSub.setText(t("Auto-save คิวค้างไว้ตลอด • ", "Auto-saved draft • ") + ds.fileName);
             modeToggleBtn.setText(t("⚡ ตรวจทีละใบ", "⚡ Focus"));
             if (pendCnt > 0) {
               modeToggleBtn.setTextColor(0xffffffff);
@@ -8948,10 +9352,7 @@ public class Main extends Activity {
             if (ids.size() > 1) {
               TextView payPill =
                   badge(
-                      pBot,
-                      t("จ่าย: ", "By: ") + selectedPayer[0] + " ▾",
-                      0xfff0f5f2,
-                      0xff364540);
+                      pBot, t("จ่าย: ", "By: ") + selectedPayer[0] + " ▾", 0xfff0f5f2, 0xff364540);
               payPill.setOnClickListener(
                   v ->
                       new AlertDialog.Builder(this)
@@ -8983,7 +9384,9 @@ public class Main extends Activity {
 
           // Same-Merchant Smart Rule Banner
           merchantBanner.removeAllViews();
-          if (!promptMerchantKey[0].isEmpty() && !promptCategory[0].isEmpty() && promptCount[0] > 0) {
+          if (!promptMerchantKey[0].isEmpty()
+              && !promptCategory[0].isEmpty()
+              && promptCount[0] > 0) {
             merchantBanner.setVisibility(View.VISIBLE);
             TextView mbTxt = new TextView(this);
             mbTxt.setText(
@@ -8997,7 +9400,9 @@ public class Main extends Activity {
             TextView mbApply =
                 badge(
                     merchantBanner,
-                    t("ใช้ \"" + promptCategory[0] + "\" ทั้งหมด", "Apply \"" + promptCategory[0] + "\""),
+                    t(
+                        "ใช้ \"" + promptCategory[0] + "\" ทั้งหมด",
+                        "Apply \"" + promptCategory[0] + "\""),
                     0xff6246b0,
                     0xffffffff);
             mbApply.setOnClickListener(
@@ -9054,15 +9459,27 @@ public class Main extends Activity {
               emo.setTextSize(36);
               emo.setGravity(Gravity.CENTER);
               doneCard.addView(emo, -2, -2);
-              TextView dt = line(doneCard, t("เคลียร์บิล " + ds.issuer + " ครบแล้ว!", ds.issuer + " bill complete!"), 17);
+              TextView dt =
+                  line(
+                      doneCard,
+                      t("เคลียร์บิล " + ds.issuer + " ครบแล้ว!", ds.issuer + " bill complete!"),
+                      17);
               dt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
               dt.setGravity(Gravity.CENTER);
               TextView dsSub =
                   muted(
                       doneCard,
                       t(
-                          "บันทึกแล้ว " + savCnt + " รายการ • ข้าม " + skipCnt + " รายการ\nข้อมูลกำลังซิงก์เข้า Google Sheets อัตโนมัติ",
-                          "Saved " + savCnt + " • Skipped " + skipCnt + "\nSyncing automatically to Google Sheets"),
+                          "บันทึกแล้ว "
+                              + savCnt
+                              + " รายการ • ข้าม "
+                              + skipCnt
+                              + " รายการ\nข้อมูลกำลังซิงก์เข้า Google Sheets อัตโนมัติ",
+                          "Saved "
+                              + savCnt
+                              + " • Skipped "
+                              + skipCnt
+                              + "\nSyncing automatically to Google Sheets"),
                       12.5f);
               dsSub.setGravity(Gravity.CENTER);
               LinearLayout doneBtns = row();
@@ -9078,11 +9495,14 @@ public class Main extends Activity {
                       });
               ((LinearLayout.LayoutParams) removeDraftBtn.getLayoutParams())
                   .setMargins(0, 0, dp(8), 0);
-              subtleButton(doneBtns, t("ดูสรุป", "Summary"), () -> {
-                focusMode[0] = false;
-                listTab[0] = PdfVault.REVIEW_SAVED;
-                renderAll[0].run();
-              });
+              subtleButton(
+                  doneBtns,
+                  t("ดูสรุป", "Summary"),
+                  () -> {
+                    focusMode[0] = false;
+                    listTab[0] = PdfVault.REVIEW_SAVED;
+                    renderAll[0].run();
+                  });
               doneCard.addView(doneBtns, -1, -2);
               bottomArea.setVisibility(View.GONE);
               return;
@@ -9100,7 +9520,10 @@ public class Main extends Activity {
             int bBg, bFg;
             if (Statements.STATUS_NEW.equals(mr.status)) {
               if (mr.item.instCur > 0 && mr.item.instTotal >= 2) {
-                bText = t("ผ่อน " + mr.item.instCur + "/" + mr.item.instTotal, "Inst " + mr.item.instCur + "/" + mr.item.instTotal);
+                bText =
+                    t(
+                        "ผ่อน " + mr.item.instCur + "/" + mr.item.instTotal,
+                        "Inst " + mr.item.instCur + "/" + mr.item.instTotal);
                 bBg = 0xffefe8fb;
                 bFg = 0xff6246b0;
               } else {
@@ -9468,7 +9891,8 @@ public class Main extends Activity {
             boolean allChecked = true;
             for (PdfVault.DraftEntry de : visible) if (!de.checked) allChecked = false;
             boolean finalAllChecked = allChecked;
-            selectAllBtn.setText(finalAllChecked ? t("ยกเลิกเลือก", "Clear") : t("เลือกหมด", "Select all"));
+            selectAllBtn.setText(
+                finalAllChecked ? t("ยกเลิกเลือก", "Clear") : t("เลือกหมด", "Select all"));
             selectAllBtn.setOnClickListener(
                 v -> {
                   for (PdfVault.DraftEntry de : visible) de.checked = !finalAllChecked;
@@ -9491,7 +9915,9 @@ public class Main extends Activity {
               TextView dt =
                   line(
                       doneCard,
-                      t("ตรวจบิล " + ds.issuer + " ครบทุกรายการแล้ว!", ds.issuer + " bill complete!"),
+                      t(
+                          "ตรวจบิล " + ds.issuer + " ครบทุกรายการแล้ว!",
+                          ds.issuer + " bill complete!"),
                       15.5f);
               dt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
               dt.setGravity(Gravity.CENTER);
@@ -9520,10 +9946,7 @@ public class Main extends Activity {
               doneCard.addView(doneBtns, -1, -2);
             } else {
               TextView emp =
-                  muted(
-                      bodyContainer,
-                      t("ไม่พบรายการในแท็บนี้", "No items in this tab"),
-                      13);
+                  muted(bodyContainer, t("ไม่พบรายการในแท็บนี้", "No items in this tab"), 13);
               emp.setGravity(Gravity.CENTER);
               emp.setPadding(0, dp(28), 0, dp(28));
             }
@@ -9578,7 +10001,10 @@ public class Main extends Activity {
                 bFg = 0xff006b5b;
               } else if (Statements.STATUS_NEW.equals(mr.status)) {
                 if (mr.item.instCur > 0 && mr.item.instTotal >= 2) {
-                  bText = t("ผ่อน " + mr.item.instCur + "/" + mr.item.instTotal, "Inst " + mr.item.instCur + "/" + mr.item.instTotal);
+                  bText =
+                      t(
+                          "ผ่อน " + mr.item.instCur + "/" + mr.item.instTotal,
+                          "Inst " + mr.item.instCur + "/" + mr.item.instTotal);
                   bBg = 0xffefe8fb;
                   bFg = 0xff6246b0;
                 } else {
@@ -9636,9 +10062,7 @@ public class Main extends Activity {
               r3.setPadding(0, dp(5), 0, dp(1));
               if (isPend) {
                 String catLbl =
-                    mr.item.category.isEmpty()
-                        ? t("＋ หมวด", "＋ Cat")
-                        : mr.item.category + " ▾";
+                    mr.item.category.isEmpty() ? t("＋ หมวด", "＋ Cat") : mr.item.category + " ▾";
                 TextView catPill =
                     badge(
                         r3,
@@ -9697,8 +10121,7 @@ public class Main extends Activity {
                 editBtn.setOnClickListener(v -> openFullEditor.accept(de));
                 r3.addView(editBtn, -2, -2);
 
-                TextView quickSave =
-                    badge(r3, t("✓ บันทึก", "✓ Save"), 0xffe6f4ef, 0xff006b5b);
+                TextView quickSave = badge(r3, t("✓ บันทึก", "✓ Save"), 0xffe6f4ef, 0xff006b5b);
                 quickSave.setOnClickListener(
                     v -> {
                       String resMsg =
@@ -9744,8 +10167,11 @@ public class Main extends Activity {
               }
               card.addView(r3, -1, -2);
 
-              // Special reconciliation 1-tap action chips (only for pending NEAR_DUPLICATE / INST_FULL_FOUND)
-              if (isPend && Statements.STATUS_NEAR_DUPLICATE.equals(mr.status) && mr.matched != null) {
+              // Special reconciliation 1-tap action chips (only for pending NEAR_DUPLICATE /
+              // INST_FULL_FOUND)
+              if (isPend
+                  && Statements.STATUS_NEAR_DUPLICATE.equals(mr.status)
+                  && mr.matched != null) {
                 FlowLayout acts = new FlowLayout(this);
                 acts.setPadding(0, dp(4), 0, 0);
                 if (!"__slip__".equals(mr.matched.groupId)) {
@@ -9783,7 +10209,9 @@ public class Main extends Activity {
                     });
                 card.addView(acts, -1, -2);
               }
-              if (isPend && Statements.STATUS_INST_FULL_FOUND.equals(mr.status) && mr.matched != null) {
+              if (isPend
+                  && Statements.STATUS_INST_FULL_FOUND.equals(mr.status)
+                  && mr.matched != null) {
                 FlowLayout acts = new FlowLayout(this);
                 acts.setPadding(0, dp(4), 0, 0);
                 if (!"__slip__".equals(mr.matched.groupId)) {
@@ -9956,8 +10384,7 @@ public class Main extends Activity {
             } else {
               LinearLayout hintRow = row();
               TextView hTxt = new TextView(this);
-              hTxt.setText(
-                  t("ติ๊กรายการเพื่อบันทึกเป็นชุด หรือ", "Check items to batch-save, or"));
+              hTxt.setText(t("ติ๊กรายการเพื่อบันทึกเป็นชุด หรือ", "Check items to batch-save, or"));
               hTxt.setTextSize(12);
               hTxt.setTextColor(0xff55635d);
               hintRow.addView(hTxt, new LinearLayout.LayoutParams(0, -2, 1));
@@ -10617,7 +11044,8 @@ public class Main extends Activity {
         hint.setText(
             t(
                 "ใส่ยอดของแต่ละคน ส่วนต่างที่เหลือระบบจะบวกเพิ่มให้ครบยอดบิลอัตโนมัติ",
-                "Enter each person's subtotal; remaining SC/VAT or shared items are added automatically."));
+                "Enter each person's subtotal; remaining SC/VAT or shared items are added"
+                    + " automatically."));
         hint.setTextSize(11);
         hint.setTextColor(0xff55635d);
         hint.setPadding(dp(2), 0, dp(2), dp(6));
@@ -10813,9 +11241,15 @@ public class Main extends Activity {
         } else if (Math.abs(sumP - 100.0) <= 0.05) {
           setBadge(t("✓ ครบ 100%", "✓ 100%"), 0xffe6f4ef, 0xff006b5b);
         } else if (sumP < 100.0) {
-          setBadge(t("ขาด " + fmtPct(100.0 - sumP) + "%", "Left " + fmtPct(100.0 - sumP) + "%"), 0xfffff3e0, 0xffb25000);
+          setBadge(
+              t("ขาด " + fmtPct(100.0 - sumP) + "%", "Left " + fmtPct(100.0 - sumP) + "%"),
+              0xfffff3e0,
+              0xffb25000);
         } else {
-          setBadge(t("เกิน " + fmtPct(sumP - 100.0) + "%", "Over " + fmtPct(sumP - 100.0) + "%"), 0xfffdecea, 0xffba1a1a);
+          setBadge(
+              t("เกิน " + fmtPct(sumP - 100.0) + "%", "Over " + fmtPct(sumP - 100.0) + "%"),
+              0xfffdecea,
+              0xffba1a1a);
         }
       } else if (mode == MODE_SHARED) {
         long[] pers = new long[n];
@@ -10895,7 +11329,11 @@ public class Main extends Activity {
         if (shares.isEmpty() || sum != totalCents) {
           errOut[0] =
               t(
-                  "ผลรวมยอดแต่ละคน (" + baht(sum) + ") ต้องเท่ากับยอดรวม (" + baht(totalCents) + ")",
+                  "ผลรวมยอดแต่ละคน ("
+                      + baht(sum)
+                      + ") ต้องเท่ากับยอดรวม ("
+                      + baht(totalCents)
+                      + ")",
                   "Sum of shares (" + baht(sum) + ") must equal total (" + baht(totalCents) + ")");
           return "";
         }
@@ -10930,7 +11368,8 @@ public class Main extends Activity {
       for (int i = 0; i < sel.size(); i++) {
         long c = parseCentsOrZero(itemInputs.get(sel.get(i)));
         if (c < 0) {
-          errOut[0] = t("ยอดของ " + sel.get(i) + " ไม่ถูกต้อง", "Invalid subtotal for " + sel.get(i));
+          errOut[0] =
+              t("ยอดของ " + sel.get(i) + " ไม่ถูกต้อง", "Invalid subtotal for " + sel.get(i));
           return "";
         }
         pers[i] = c;

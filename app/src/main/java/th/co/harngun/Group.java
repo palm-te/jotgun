@@ -238,6 +238,7 @@ final class Group {
           throw new IllegalArgumentException();
         incomes[names.indexOf(payer)] += amount;
         return false;
+      case "opening":
       case "settlement":
         add(amount, payer, split, true);
         return false;

@@ -55,7 +55,7 @@ function parseSplit(splitStr,amountCents,names){
 function normalize(obj,names){
  const r={};for(const k of keys)r[k]=String(obj[k]??'').trim();
  r.status=r.status||'active';
- for(const k in choices)if(r[k]||['type','paid_by','source'].includes(k))check(choices[k].includes(r[k]),k);
+ for(const k in choices)if(r[k]||['type','paid_by','source'].includes(k))check(choices[k].includes(r[k])||(k==='type'&&r[k]==='opening'),k);
  check(names.includes(r.paid_by),'ผู้จ่าย');
  check(/^[\w-]{8,100}$/.test(r.id)&&r.description&&r.description.length<=200&&r.note.length<=2000&&r.category.length<=60,'ข้อมูลไม่ครบ');
  check(/^\d{4}-\d\d-\d\d$/.test(r.date)&&Number.isFinite(Date.parse(r.date))&&new Date(r.date).toISOString().slice(0,10)===r.date,'date');
@@ -70,15 +70,22 @@ function normalize(obj,names){
  if(r.type==='income'){
   check(!parsed.isCustom&&r.split===r.paid_by,'รายรับต้องระบุผู้รับคนเดียวกัน');
  }
- if(r.type==='settlement'){
+ if(r.type==='settlement'||r.type==='opening'){
   check(!parsed.isCustom&&parsed.entries.length===1&&r.paid_by!==r.split,'ผู้รับเงินคืน');
  }
  r.version=JSON.stringify(keys.filter(k=>k!=='updated_at').map(k=>r[k]));
  return r
 }
-function read(t,names=members().map(x=>x.name)){
+function read(t,names=members().map(x=>x.name),repair=false){
  const list=[],bad=[],ids=new Map();
  const rows=t.getLastRow()<2?[]:t.getRange(2,1,t.getLastRow()-1,14).getValues();
+ // A separate, short repair section only for direct entries with missing metadata.
+ // The web app and edit trigger execute as the same owner. Re-read after acquiring.
+ if(!repair&&rows.some(a=>(!a[0]||!a[13])&&a.slice(1,10).some(x=>x!==''))){
+  const lock=LockService.getUserLock();
+  lock.waitLock(10000);
+  try{return read(t,names,true)}finally{SpreadsheetApp.flush();lock.releaseLock()}
+ }
  for(const a of rows){const id=String(a[0]).trim();if(id)ids.set(id,(ids.get(id)||0)+1)}
  rows.forEach((a,i)=>{
   if(a.every(x=>x===''))return;
@@ -88,6 +95,7 @@ function read(t,names=members().map(x=>x.name)){
   try{
    const obj=Object.fromEntries(keys.map((k,j)=>[k,a[j]]));
    obj.id=obj.id||Utilities.getUuid();
+   if(obj.type==='expense'&&obj.source==='Sheet'&&obj.description==='ยอดยกมาจากรอบก่อน'&&String(obj.note).startsWith('ยกยอดจาก '))obj.type='opening';
    const r=normalize(obj,names);
    check(!(ids.get(r.id)>1),'id ซ้ำ');
    if(!a[0]){t.getRange(row,1).setValue(r.id);ids.set(r.id,1)}
@@ -169,7 +177,7 @@ function computeTransfers(list,names){
   if(p<0)continue;
   let parsed;
   try{parsed=parseSplit(r.split,cents,names)}catch(err){continue}
-  if(r.type==='settlement'){
+  if(r.type==='settlement'||r.type==='opening'){
    const recv=names.indexOf(parsed.entries[0].name);
    if(!parsed.isCustom&&parsed.entries.length===1&&recv>=0&&recv!==p){net[p]+=cents;net[recv]-=cents}
   }else{
@@ -221,7 +229,7 @@ function showMembers(ss,list,rowLimit=MAX_ROWS){
  for(let mask=1;mask<(1<<names.length);mask++)splits.push(names.filter((_,i)=>mask&(1<<i)).join(','));
  const t=ss.getSheetByName('Transactions');
  const limit=Math.min(rowLimit,Math.max(500,t.getMaxRows()-1));
- for(const [key,options] of Object.entries({...choices,paid_by:names,split:splits})){
+ for(const [key,options] of Object.entries({...choices,type:[...choices.type,'opening'],paid_by:names,split:splits})){
   t.getRange(2,keys.indexOf(key)+1,limit,1).setDataValidation(
     SpreadsheetApp.newDataValidation().requireValueInList(options,true).setAllowInvalid(key==='split').build())
  }
@@ -416,21 +424,28 @@ function rolloverGroup(p,g,q){
  const oldT=sheetById(g.sheetId),oldSs=oldT.getParent();
  const names=g.members.map(x=>x.name);
  const data=read(oldT,names);
+ check(!data.bad.length,'ตรวจแถวผิดปกติก่อนปิดรอบ');
+ if(q.preview)return {ok:true,count:data.list.length,transfers:computeTransfers(data.list,names),revision:revision(data.list)};
+ if(q.revision)check(q.revision===revision(data.list),'รายการเปลี่ยน กรุณาตรวจอีกครั้ง');
  const transfers=q.carryForward===false?[]:computeTransfers(data.list,names);
  const today=Utilities.formatDate(new Date(),oldSs.getSpreadsheetTimeZone(),'yyyy-MM-dd');
  const archiveName=g.name+' ('+today+')';
- oldSs.rename(archiveName);
  const nextName=String(q.newName||g.name).trim()||g.name;
  const newSs=buildGroupSheet(nextName,g.folderId||'root',g.members);
  const newT=newSs.getSheetByName('Transactions');
  if(transfers.length){
   const nowIso=new Date().toISOString();
   const rows=transfers.map(tr=>[
-   Utilities.getUuid(),today,'expense','ยอดยกมาจากรอบก่อน',Number(tr.amount),
+   Utilities.getUuid(),today,'opening','ยอดยกมาจากรอบก่อน',Number(tr.amount),
    tr.to,tr.from,'','ยกยอดจาก '+archiveName,'active',nowIso,'','','Sheet'
   ]);
   newT.getRange(2,1,rows.length,14).setValues(rows);
  }
+ if(q.revision){
+  const finalData=read(oldT,names);
+  check(!finalData.bad.length&&revision(finalData.list)===q.revision,'ข้อมูลเปลี่ยนระหว่างปิดรอบ');
+ }
+ oldSs.rename(archiveName);
  const oldCatKey='CATEGORIES_'+g.sheetId,newCatKey='CATEGORIES_'+newSs.getId();
  const oldCats=p.getProperty(oldCatKey);
  if(oldCats)p.setProperty(newCatKey,oldCats);
@@ -512,7 +527,7 @@ function recoverGroupSheet(p,g,list,q){
  const fallbackName=g?g.name:'JotGun';
  const nextName=(String((q&&q.newName)||'').trim()||fallbackName).slice(0,60);
  const folderId=(g&&g.folderId)||'root';
- const newSs=buildGroupSheet(nextName,folderId,list);
+ const newSs=q.stagedId?SpreadsheetApp.openById(q.stagedId):buildGroupSheet(nextName,folderId,list);
  const newId=newSs.getId();
  if(oldSheetId){
   const oldCats=p.getProperty('CATEGORIES_'+oldSheetId);
@@ -538,6 +553,72 @@ function recoverGroupSheet(p,g,list,q){
  p.setProperty('LEGACY_MAX_ROWS',String(MAX_ROWS));
  return {ok:true,sheetId:newId,groupName:nextName,archives:[]}
 }
+function revision(rows){
+ const serialized=JSON.stringify(rows.map(r=>[r.id,r.version]));
+ return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,serialized,Utilities.Charset.UTF_8))
+}
+
+// The active sheet stays untouched until all batches match the frozen device snapshot.
+function stagedRecovery(p,g,list,q){
+ const current=g?g.sheetId:p.getProperty('SPREADSHEET_ID');
+ const prefix='RECOVERY_'+(g?g.id:'legacy')+'_';
+ check(/^[a-f0-9-]{36}$/.test(q.job),'job');
+ const key=prefix+q.job;
+ const stage=JSON.parse(p.getProperty(key)||'null');
+ if(stage&&stage.id===current)return {ok:true,done:true,sheetId:current};
+ check(q.id===current,'ตรวจไฟล์ปลายทาง');
+ if(q.action==='stageRecovery'){
+  if(stage)return {ok:true,sheetId:stage.id};
+  check(q.count>0&&q.count<=MAX_ROWS,'จำนวนรายการ');
+  const name=String(q.newName||'JotGun').trim().slice(0,60);
+  const ss=buildGroupSheet(name,g?g.folderId:'root',list);
+  p.setProperty(key,JSON.stringify({id:ss.getId(),name,count:q.count,total:q.total,source:current}));
+  return {ok:true,sheetId:ss.getId()}
+ }
+ check(stage&&stage.source===current,'job');
+ const t=sheetById(stage.id), names=list.map(x=>x.name);
+ const data=read(t,names);
+ check(!data.bad.length,'ตรวจชีตสำรอง');
+ if(q.action==='uploadRecovery'){
+  const result=saveBatch(t,data,q.records,MAX_ROWS,list,true);
+  return {...result,ok:!result.failed.length&&!result.conflicts.length&&result.saved.length===q.records.length}
+ }
+ check(data.list.length===stage.count&&data.list.reduce((sum,r)=>sum+Math.round(Number(r.amount)*100),0)===stage.total,'ยอดรวมไม่ตรง');
+ check(Array.isArray(q.versions)&&q.versions.length===stage.count&&data.list.every((r,i)=>JSON.stringify(q.versions[i])===r.version),'ตรวจเนื้อหาข้อมูล');
+ const result=recoverGroupSheet(p,g,list,{stagedId:stage.id,newName:stage.name});
+ const prior=p.getProperty(prefix+'last');
+ if(prior&&prior!==key)p.deleteProperty(prior);
+ p.setProperty(prefix+'last',key);
+ return {...result,done:true}
+}
+
+// Short-lived, sheet-scoped manifests. Eviction or an incomplete manifest forces a full response.
+function deltaPage(id,rows,cursor){
+ const cache=CacheService.getScriptCache(), prefix='delta:'+id+':';
+ const rev=revision(rows);
+ if(cursor===rev)return {cursor:rev,partial:true,records:[],removed:[]};
+ let old=null;
+ if(typeof cursor==='string'&&/^[\w=-]{1,64}$/.test(cursor)){
+  const n=Number(cache.get(prefix+cursor));
+  if(n>0&&n<=500){
+   const keys=Array.from({length:n},(_,i)=>prefix+cursor+':'+i);
+   const parts=cache.getAll(keys);
+   if(keys.every(k=>parts[k]))old=new Map(JSON.parse(keys.map(k=>parts[k]).join('')));
+  }
+ }
+ const value=JSON.stringify(rows.map(r=>[r.id,r.version]));
+ const pieces=value.match(/[\s\S]{1,18000}/gu)||[];
+ if(pieces.length<=500){
+  const entries={};
+  pieces.forEach((v,i)=>entries[prefix+rev+':'+i]=v);
+  cache.putAll(entries,1800);
+  cache.put(prefix+rev,String(pieces.length),1800)
+ }
+ if(!old)return {cursor:rev,records:rows};
+ const records=rows.filter(r=>{const changed=old.get(r.id)!==r.version;old.delete(r.id);return changed});
+ return {cursor:rev,partial:true,records,removed:Array.from(old.keys())}
+}
+
 function handle(q){
  check(q.schema===4,'อัปเดตแอป');
  const p=props();
@@ -569,7 +650,11 @@ function handle(q){
  // recoverSheet MUST run before sheetById() so it can replace an unreadable/503 sheet.
  if(q.action==='recoverSheet'){
   check(owner,'เฉพาะเจ้าของ');
-  return recoverGroupSheet(p,groupObj,list,q);
+  return recoverGroupSheet(p,groupObj,list,{newName:q.newName});
+ }
+ if(['stageRecovery','uploadRecovery','finishRecovery'].includes(q.action)){
+  check(owner,'เฉพาะเจ้าของ');
+  return stagedRecovery(p,groupObj,list,q);
  }
  const t=groupObj?sheetById(groupObj.sheetId):sheet(),ss=t.getParent(),id=ss.getId();
  if(!owner)check(ss.getEditors().some(x=>x.getEmail().toLowerCase()===user.email),'ไม่มีสิทธิ์แก้ไข');
@@ -578,8 +663,14 @@ function handle(q){
  const maxRows=groupObj?MAX_ROWS:Number(p.getProperty('LEGACY_MAX_ROWS')||500);
  if(q.action==='list'){
   const data=read(t,list.map(x=>x.name));
-  const recs=data.list.filter(r=>(q.supportsTransfer||r.type!=='transfer')&&(q.supportsIncome||r.type!=='income'));
-  return {ok:true,id,owner,group:groupObj?groupObj.id:'',groupName:groupObj?groupObj.name:'',archives:groupObj?(groupObj.archives||[]):[],maxRows,rowCount:data.list.length,categories:JSON.parse(p.getProperty(categoryKey)||'[]'),incomeCategories:JSON.parse(p.getProperty(incomeCategoryKey)||'[]'),member:user.name,names:data.names,records:recs,bad:data.bad}
+  let recs=data.list.filter(r=>(q.supportsTransfer||r.type!=='transfer')&&(q.supportsIncome||r.type!=='income'));
+  if(!q.opening)recs=recs.map(r=>r.type==='opening'?{...r,type:'settlement'}:r);
+  let changes={records:recs};
+  if(q.delta){
+   try{changes=deltaPage(id,recs,q.cursor)}
+   catch(err){console.error('Delta cache unavailable',err.stack||err)}
+  }
+  return {ok:true,protocol:2,...changes,id,owner,group:groupObj?groupObj.id:'',groupName:groupObj?groupObj.name:'',archives:groupObj?(groupObj.archives||[]):[],maxRows,rowCount:data.list.length,categories:JSON.parse(p.getProperty(categoryKey)||'[]'),incomeCategories:JSON.parse(p.getProperty(incomeCategoryKey)||'[]'),member:user.name,names:data.names,bad:data.bad}
  }
  check(q.id===id,'ตรวจไฟล์ปลายทาง');
  if(q.action==='categories')return saveCategories(p,categoryKey,q);
@@ -594,9 +685,9 @@ function handle(q){
   check(groupObj,'ใช้ได้เฉพาะกลุ่ม Personal Hub');
   return renameGroup(p,groupObj,q);
  }
- if(q.action==='rollover'){
+ if(q.action==='previewRollover'||q.action==='rollover'){
   check(groupObj,'ใช้ได้เฉพาะกลุ่ม Personal Hub');
-  return rolloverGroup(p,groupObj,q);
+  return rolloverGroup(p,groupObj,{...q,preview:q.action==='previewRollover'});
  }
  throw Error('ไม่พบคำสั่ง')
 }
@@ -612,7 +703,7 @@ function doPost(e){
  let out;
  try{
   const q=JSON.parse(e.postData.contents);
-  const readOnlyOrRecover=['list','folders','hubGroups','recoverSheet'].includes(q.action)||(q.action==='saveBatch'&&q.recover===true);
+  const readOnlyOrRecover=['list','folders','hubGroups','recoverSheet'].includes(q.action);
   out=readOnlyOrRecover?handle(q):locked(()=>handle(q));
  }
  catch(err){

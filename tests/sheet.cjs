@@ -1,5 +1,6 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const ctx=vm.createContext({Utilities:{getUuid:()=>require('node:crypto').randomUUID()}});
+ctx.LockService={getUserLock:()=>({waitLock(){},releaseLock(){}})};ctx.SpreadsheetApp={flush(){}};
 vm.runInContext(fs.readFileSync('backend/Code.gs','utf8'),ctx);
 const names=['ปาล์ม','เมย์','ฝน','โอ๊ต','อาร์ต'];
 const rows=[['','2026-10-06','expense','กาแฟ',80,'ปาล์ม','ปาล์ม,เมย์','อาหาร','','active','','เงินสด','','']];
@@ -201,7 +202,7 @@ const legacyBook={
  getSheetByName:n=>n==='Transactions'?legacyTx:n==='Calc'?legacyCalc:n==='Summary'?legacySum:n==='Members'?{getRange:()=>({setValues(){}})}:null
 };
 createdSheets['legacy-ss']=legacyBook;
-ctx.LockService={getScriptLock:()=>({waitLock(){},releaseLock(){}})};
+ctx.LockService={getUserLock:()=>({waitLock(){},releaseLock(){}}),getScriptLock:()=>({waitLock(){},releaseLock(){}})};
 ctx.SpreadsheetApp.flush=()=>{};
 ctx.sheet=()=>legacyTx;
 ctx.props().setProperty('SPREADSHEET_ID','legacy-ss');
@@ -347,7 +348,7 @@ ctx2.SpreadsheetApp={
  newDataValidation:()=>({requireValueInList:()=>({setAllowInvalid:flag=>({build:()=>({allowInvalid:flag})})})}),
  flush(){}
 };
-ctx2.LockService={getScriptLock:()=>({waitLock(){},releaseLock(){}})};
+ctx2.LockService={getUserLock:()=>({waitLock(){},releaseLock(){}}),getScriptLock:()=>({waitLock(){},releaseLock(){}})};
 ctx2.showMembers(dvBook,[{name:'ปาล์ม'},{name:'กุน'}],500);
 assert.equal(dvAllowFlags[7],true);  // column G (split) allows custom "Name=Amount"
 assert.equal(dvAllowFlags[6],false); // column F (paid_by) remains strict
@@ -525,3 +526,43 @@ console.log('Structured error codes, lock-free list, and values-only backupAllGr
 
 
 
+// 0.10.2/3 share the same server. Simulate an interrupted restore and lost acknowledgements.
+const crypto=require('node:crypto');
+Object.assign(ctx.Utilities,{DigestAlgorithm:{SHA_256:1},Charset:{UTF_8:1},
+ computeDigest:(_,s)=>crypto.createHash('sha256').update(s).digest(),base64EncodeWebSafe:b=>b.toString('base64url')});
+const inventory={};
+ctx.CacheService={getScriptCache:()=>({get:k=>inventory[k],put:(k,v)=>inventory[k]=v,putAll:o=>Object.assign(inventory,o),getAll:ks=>Object.fromEntries(ks.map(k=>[k,inventory[k]]))})};
+const ownerCall=(action,extra={})=>ctx.handle({schema:4,token:migRes.group.token,group:migGid,action,opening:true,supportsTransfer:true,supportsIncome:true,...extra});
+const current=ownerCall('list',{delta:true});
+assert.equal(current.records.length,2);
+const same=ownerCall('list',{delta:true,cursor:current.cursor});
+assert.equal(same.partial,true); assert.equal(same.records.length,0);
+const job={job:crypto.randomUUID(),id:current.id,count:2,total:4250000};
+const staged=ownerCall('stageRecovery',job);
+assert.notEqual(staged.sheetId,current.id);
+assert.equal(ownerCall('stageRecovery',job).sheetId,staged.sheetId);
+const upload=r=>ownerCall('uploadRecovery',{...job,records:[{record:r,base:''}]});
+assert.ok(upload(current.records[0]).ok);
+assert.ok(upload(current.records[0]).ok);
+assert.equal(ownerCall('list').id,current.id);
+assert.throws(()=>ownerCall('finishRecovery',{...job,versions:[]}));
+assert.ok(upload(current.records[1]).ok);
+const versions=current.records.map(r=>JSON.parse(r.version));
+assert.throws(()=>ownerCall('finishRecovery',{...job,versions:[[],[]]}));
+assert.ok(ownerCall('finishRecovery',{...job,versions}).done);
+assert.ok(ownerCall('finishRecovery',{...job,versions}).done);
+assert.equal(ownerCall('list').id,staged.sheetId);
+const beforeEdit=ownerCall('list',{delta:true});
+const preview=ownerCall('previewRollover',{id:staged.sheetId});
+const tx=createdSheets[staged.sheetId].getSheets()[0];
+tx.getRange(2,5).setValue(123);
+const changed=ownerCall('list',{delta:true,cursor:beforeEdit.cursor});
+assert.equal(changed.records.length,1);assert.equal(changed.records[0].amount,'123.00');
+assert.throws(()=>ownerCall('rollover',{id:staged.sheetId,revision:preview.revision}));
+tx.getRange(2,1).setValues([Array(14).fill('')]);
+const removed=ownerCall('list',{delta:true,cursor:changed.cursor});
+assert.deepEqual([...removed.removed],[current.records[0].id]);
+assert.equal(ownerCall('list',{delta:true,cursor:'expired'}).records.length,1);
+assert.equal(ctx.handle({schema:4,action:'list',group:gId,token:gTok,opening:true}).records[0].type,'opening');
+assert.equal(memberAfter.records[0].type,'settlement');
+console.log('Verified opening balances, recovery interruption, retry, rollover revision, deltas and cache miss');
