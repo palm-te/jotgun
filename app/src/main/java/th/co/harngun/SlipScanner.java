@@ -17,7 +17,6 @@ import android.widget.TextView;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.json.JSONException;
@@ -154,7 +153,7 @@ final class SlipScanner {
             parsed.put("receipt", true);
             parsed.put("source", "App");
             if (parsed.optString("date").isEmpty()) parsed.put("date", LocalDate.now().toString());
-            activity.slips.edit().putString(photoId, parsed.toString()).apply();
+            SlipRepository.store(activity.slips, photoId, parsed);
           } catch (Exception ignored) {
           }
           JSONObject finalParsed = parsed;
@@ -235,12 +234,7 @@ final class SlipScanner {
   }
 
   List<JSONObject> pendingSlips() throws JSONException {
-    SharedPreferences slips = activity.slips;
-    List<JSONObject> inbox = new ArrayList<>();
-    for (String k : slips.getAll().keySet()) {
-      if (k.startsWith("photo-") && !slips.getString(k, "").isEmpty())
-        inbox.add(new JSONObject(slips.getString(k, "")));
-    }
+    List<JSONObject> inbox = SlipRepository.inbox(activity.slips);
     inbox.sort(
         (a, b) -> {
           int cmp = b.optString("date").compareTo(a.optString("date"));

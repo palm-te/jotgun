@@ -94,7 +94,7 @@ final class RecurringScreen {
     rebuild[0] =
         () -> {
           content.removeAllViews();
-          List<Recurring.Rule> rules = activity.recurring.loadRecurringRules(activity.p);
+          List<Recurring.Rule> rules = RecurringRepository.load(activity.p);
           long incSum = 0, expSum = 0;
           for (Recurring.Rule r : rules) {
             if (!r.enabled || Recurring.isCompleted(r)) continue;
@@ -330,15 +330,14 @@ final class RecurringScreen {
                   r.enabled ? 0xffcdeee4 : 0xffe8f1ed,
                   r.enabled ? 0xff005144 : 0xff5c6b66,
                   () -> {
-                    List<Recurring.Rule> allRules =
-                        activity.recurring.loadRecurringRules(activity.p);
+                    List<Recurring.Rule> allRules = RecurringRepository.load(activity.p);
                     for (Recurring.Rule item : allRules) {
                       if (item.id.equals(r.id)) {
                         item.enabled = !item.enabled;
                         break;
                       }
                     }
-                    activity.recurring.saveRecurringRules(activity.p, allRules);
+                    RecurringRepository.save(activity.p, allRules);
                     rebuild[0].run();
                   });
             }
@@ -440,10 +439,9 @@ final class RecurringScreen {
                   .setPositiveButton(
                       t("ลบ", "Delete"),
                       (d, w) -> {
-                        List<Recurring.Rule> allRules =
-                            activity.recurring.loadRecurringRules(activity.p);
+                        List<Recurring.Rule> allRules = RecurringRepository.load(activity.p);
                         allRules.removeIf(x -> x.id.equals(existing.id));
-                        activity.recurring.saveRecurringRules(activity.p, allRules);
+                        RecurringRepository.save(activity.p, allRules);
                         dlg.dismiss();
                         if (onChanged != null) onChanged.run();
                       })
@@ -981,7 +979,7 @@ final class RecurringScreen {
           if (draft.startMonth == null || draft.startMonth.isEmpty()) {
             draft.startMonth = YearMonth.now().toString();
           }
-          List<Recurring.Rule> allRules = activity.recurring.loadRecurringRules(activity.p);
+          List<Recurring.Rule> allRules = RecurringRepository.load(activity.p);
           boolean replaced = false;
           for (int i = 0; i < allRules.size(); i++) {
             if (allRules.get(i).id.equals(draft.id)) {
@@ -991,7 +989,7 @@ final class RecurringScreen {
             }
           }
           if (!replaced) allRules.add(draft);
-          activity.recurring.saveRecurringRules(activity.p, allRules);
+          RecurringRepository.save(activity.p, allRules);
           activity.ui.toast(t("บันทึกรายการประจำเรียบร้อย", "Recurring rule saved"));
           dlg.dismiss();
           if (onChanged != null) onChanged.run();

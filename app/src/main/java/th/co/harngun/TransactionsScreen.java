@@ -242,13 +242,13 @@ final class TransactionsScreen {
                         ? ""
                         : " • " + methodLabel(r.optString("payment_method")))
                     + (r.optString("bank").isEmpty() ? "" : " • " + bankLabel(r.optString("bank")))
-                    + (activity.p.contains("out-" + id) && activity.p.contains("url")
+                    + (LedgerRepository.pending(activity.p, id) && activity.p.contains("url")
                         ? t(" • รอซิงก์", " • Pending sync")
                         : ""),
                 12);
 
-            if (!activity.p.getBoolean("conflict-" + id, false)
-                && !(activity.p.contains("out-" + id) && activity.p.contains("url"))) {
+            if (!LedgerRepository.conflict(activity.p, id)
+                && !(LedgerRepository.pending(activity.p, id) && activity.p.contains("url"))) {
               c.setOnClickListener(
                   v ->
                       activity.editor.edit(
@@ -367,7 +367,7 @@ final class TransactionsScreen {
           });
     List<JSONObject> filtered = new ArrayList<>();
     for (JSONObject r : rows) {
-      if (activity.conflictOnly && !activity.p.getBoolean("conflict-" + r.optString("id"), false))
+      if (activity.conflictOnly && !LedgerRepository.conflict(activity.p, r.optString("id")))
         continue;
       String type = r.optString("type");
       if (activity.entryFilter == 1 && !"expense".equals(type)) continue;
@@ -508,7 +508,7 @@ final class TransactionsScreen {
       outer.addView(rightCol, new LinearLayout.LayoutParams(0, -2, 1));
       c.addView(outer, -1, -2);
       if (opening) continue;
-      if (activity.p.getBoolean("conflict-" + id, false)) {
+      if (LedgerRepository.conflict(activity.p, id)) {
         JSONObject remote = null;
         for (int i = 0; i < cache.length(); i++) {
           JSONObject candidate = cache.getJSONObject(i);
@@ -546,18 +546,12 @@ final class TransactionsScreen {
                     .setPositiveButton(
                         t("ใช้ชีต", "Use Sheet"),
                         (d, i) -> {
-                          activity
-                              .p
-                              .edit()
-                              .putString("held-out-" + id, r.toString())
-                              .remove("out-" + id)
-                              .remove("conflict-" + id)
-                              .apply();
+                          LedgerRepository.hold(activity.p, r);
                           activity.render();
                         })
                     .setNegativeButton(t("ยกเลิก", "Cancel"), null)
                     .show());
-      } else if (activity.p.contains("out-" + id) && activity.p.contains("url"))
+      } else if (LedgerRepository.pending(activity.p, id) && activity.p.contains("url"))
         activity.ui.muted(c, t("รอซิงก์", "Pending sync"), 12);
       else c.setOnClickListener(v -> activity.editor.edit(r));
     }

@@ -152,7 +152,7 @@ final class TransactionEditor {
     root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
 
     String receipt =
-        slip ? r.optString("photo") : activity.p.getString("receipt-" + r.optString("id"), "");
+        slip ? r.optString("photo") : SlipRepository.receipt(activity.p, r.optString("id"));
     TextView[] aiBtnHolder = {null};
     if (!receipt.isEmpty()) {
       FrameLayout previewBox = new FrameLayout(activity);
@@ -247,7 +247,7 @@ final class TransactionEditor {
     }
     FlowLayout targetGroupChipsFinal = targetGroupChips;
     String initialDest =
-        r.optString("destination", targetPrefs[0].getString("dest:" + r.optString("id"), ""));
+        r.optString("destination", LedgerRepository.destination(targetPrefs[0], r.optString("id")));
     String defaultDesc =
         r.optString(
             "description",
@@ -426,7 +426,7 @@ final class TransactionEditor {
             return;
           }
           String key = destinationKey(activity.ui.str(destination));
-          String saved = key.isEmpty() ? "" : targetPrefs[0].getString("defaultCat:" + key, "");
+          String saved = key.isEmpty() ? "" : CategoryRepository.suggest(targetPrefs[0], key);
           if (!saved.isEmpty() && choices.contains(saved)) {
             selectedCat[0] = saved;
             catHint.setText(t("✨ จำจากร้านนี้", "✨ Auto-matched"));
@@ -1362,7 +1362,7 @@ final class TransactionEditor {
               0xff9c4a00,
               () -> {
                 String pid = r.optString("photo");
-                activity.slips.edit().putString(pid, "").apply();
+                SlipRepository.dismiss(activity.slips, pid);
                 new File(activity.getFilesDir(), pid + ".jpg").delete();
                 dlg.dismiss();
                 activity.render();
@@ -1377,19 +1377,7 @@ final class TransactionEditor {
                 () -> {
                   try {
                     SharedPreferences gp = Groups.prefs(activity, match.groupId);
-                    JSONObject existObj = null;
-                    String outRaw = gp.getString("out-" + match.id, "");
-                    if (!outRaw.isEmpty()) existObj = new JSONObject(outRaw);
-                    if (existObj == null) {
-                      JSONArray cache = new JSONArray(gp.getString("cache", "[]"));
-                      for (int ci = 0; ci < cache.length(); ci++) {
-                        JSONObject cj = cache.getJSONObject(ci);
-                        if (match.id.equals(cj.optString("id"))) {
-                          existObj = cj;
-                          break;
-                        }
-                      }
-                    }
+                    JSONObject existObj = new LedgerRepository(gp).find(match.id);
                     if (existObj == null) {
                       activity.ui.toast(t("ไม่พบรายการเดิม", "Original entry not found"));
                       return;
@@ -1410,13 +1398,13 @@ final class TransactionEditor {
                     }
                     existObj.put("change", UUID.randomUUID().toString());
                     SharedPreferences.Editor ged = gp.edit();
-                    ged.putString("out-" + match.id, existObj.toString());
+                    LedgerRepository.enqueue(ged, existObj);
                     String pid = r.optString("photo");
                     if (!pid.isEmpty()) {
-                      ged.putString("receipt-" + match.id, pid);
-                      activity.slips.edit().putString(pid, "").apply();
+                      SlipRepository.attach(ged, match.id, pid);
                     }
-                    ged.apply();
+                    if (!ged.commit()) throw new IOException();
+                    if (!pid.isEmpty()) SlipRepository.dismiss(activity.slips, pid);
                     dlg.dismiss();
                     activity.render();
                     if (match.groupId.equals(Groups.activeId(activity))) activity.sheets.sync();
@@ -1621,7 +1609,7 @@ final class TransactionEditor {
                 return;
               }
             }
-            if (slip && activity.slips.getString(r.optString("photo"), "").isEmpty()) {
+            if (slip && !SlipRepository.pending(activity.slips, r.optString("photo"))) {
               activity.ui.toast(t("สลิปนี้จัดการแล้ว", "This slip was already processed"));
               dlg.dismiss();
               return;
@@ -1781,25 +1769,21 @@ final class TransactionEditor {
                     .put("status", cancel.isChecked() ? "void" : "active")
                     .put("version", r.optString("version"))
                     .put("change", UUID.randomUUID().toString());
-            j.put("_sheet", dst.getString("sheet", null));
-            SharedPreferences.Editor e = dst.edit().putString("out-" + saveId, j.toString());
-            if (slip) e.putString("receipt-" + saveId, r.optString("photo"));
-            String destKey = destinationKey(activity.ui.str(destination));
-            e.putString("dest:" + saveId, activity.ui.str(destination));
-            if (!destKey.isEmpty() && !cancel.isChecked() && !repay && !selfTransfer && !isInc) {
-              String category = j.getString("category");
-              if (category.isEmpty()) e.remove("defaultCat:" + destKey);
-              else e.putString("defaultCat:" + destKey, category);
-            }
-            if (!e.commit()) throw new IOException();
+            if (!new LedgerRepository(dst)
+                .save(
+                    j,
+                    activity.ui.str(destination),
+                    slip ? r.optString("photo") : null,
+                    !cancel.isChecked() && !repay && !selfTransfer && !isInc))
+              throw new IOException();
             if (createdRule != null) {
-              List<Recurring.Rule> rList = activity.recurring.loadRecurringRules(dst);
+              List<Recurring.Rule> rList = RecurringRepository.load(dst);
               rList.add(createdRule);
-              activity.recurring.saveRecurringRules(dst, rList);
+              RecurringRepository.save(dst, rList);
             } else if (existing && Recurring.isRecurringRecordId(saveId)) {
               activity.recurring.markRecurringConfirmedByRecordId(dst, saveId);
             }
-            if (slip && !activity.slips.edit().putString(r.optString("photo"), "").commit())
+            if (slip && !SlipRepository.dismiss(activity.slips, r.optString("photo")))
               throw new IOException();
             if (!targetGroupId[0].equals(Groups.activeId(activity))) {
               Groups.setActive(activity, targetGroupId[0]);

@@ -34,14 +34,7 @@ final class MemberManager {
   }
 
   String[] names(SharedPreferences prefs) {
-    try {
-      JSONArray data = new JSONArray(prefs.getString("names", "[\"ฉัน\",\"เพื่อน\"]"));
-      String[] values = new String[data.length()];
-      for (int i = 0; i < values.length; i++) values[i] = data.getString(i);
-      return values;
-    } catch (Exception ex) {
-      throw new IllegalStateException(ex);
-    }
+    return MemberRepository.names(prefs);
   }
 
   void invite(String previous) {
@@ -472,16 +465,7 @@ final class MemberManager {
                       || !seen.add(n.toLowerCase(Locale.ROOT))) throw new Exception();
                   next.put(n);
                 }
-                SharedPreferences.Editor e = activity.p.edit();
-                for (String k : activity.p.getAll().keySet())
-                  if (k.startsWith("out-")) {
-                    JSONObject r = new JSONObject(activity.p.getString(k, ""));
-                    Sync.remap(r, before, next);
-                    e.putString(k, r.toString());
-                  }
-                e.putString("names", next.toString())
-                    .putString("member", next.getString(0))
-                    .apply();
+                MemberRepository.rename(activity.p, before, next);
                 activity.render();
               } catch (Exception ex) {
                 activity.ui.toast(t("ตั้งชื่อให้ครบและไม่ซ้ำกัน", "Enter valid, unique names"));
@@ -496,6 +480,6 @@ final class MemberManager {
   }
 
   String member(SharedPreferences prefs) {
-    return prefs.getString("member", names(prefs)[0]);
+    return MemberRepository.member(prefs);
   }
 }

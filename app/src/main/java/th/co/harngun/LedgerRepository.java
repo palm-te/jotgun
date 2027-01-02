@@ -55,9 +55,8 @@ final class LedgerRepository {
     JSONArray cache = new JSONArray(prefs.getString("cache", "[]"));
     Map<String, JSONObject> entries = index(cache);
     int pending = 0;
-    for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
-      if (!e.getKey().startsWith("out-")) continue;
-      entries.put(e.getKey().substring(4), new JSONObject((String) e.getValue()));
+    for (JSONObject row : pendingRows(prefs)) {
+      entries.put(row.getString("id"), row);
       pending++;
     }
     return new ViewData(cache, entries, pending);
@@ -67,8 +66,83 @@ final class LedgerRepository {
     return readView().entries.values();
   }
 
-  JSONObject fetch() throws Exception {
-    JSONObject reply = Sync.send(prefs, request());
+  JSONObject find(String id) throws JSONException {
+    String pending = prefs.getString("out-" + id, null);
+    return pending == null ? snapshot().get(id) : new JSONObject(pending);
+  }
+
+  static boolean pending(SharedPreferences p, String id) {
+    return p.contains("out-" + id);
+  }
+
+  static boolean conflict(SharedPreferences p, String id) {
+    return p.getBoolean("conflict-" + id, false);
+  }
+
+  static int conflicts(SharedPreferences p) {
+    int count = 0;
+    for (String key : p.getAll().keySet())
+      if (key.startsWith("conflict-") && pending(p, key.substring(9))) count++;
+    return count;
+  }
+
+  static List<JSONObject> pendingRows(SharedPreferences p) throws JSONException {
+    return rows(p, "out-");
+  }
+
+  static List<JSONObject> heldRows(SharedPreferences p) throws JSONException {
+    return rows(p, "held-out-");
+  }
+
+  private static List<JSONObject> rows(SharedPreferences p, String prefix) throws JSONException {
+    List<JSONObject> result = new ArrayList<>();
+    for (Map.Entry<String, ?> entry : p.getAll().entrySet())
+      if (entry.getKey().startsWith(prefix)) {
+        JSONObject row = new JSONObject((String) entry.getValue());
+        if (!entry.getKey().equals(prefix + row.getString("id")))
+          throw new JSONException("Entry ID mismatch");
+        result.add(row);
+      }
+    return result;
+  }
+
+  // Stage related records and metadata in the caller's single preferences transaction.
+  static SharedPreferences.Editor enqueue(SharedPreferences.Editor edit, JSONObject row)
+      throws JSONException {
+    String id = row.getString("id");
+    if (id.isEmpty()) throw new JSONException("Missing entry ID");
+    return edit.putString("out-" + id, row.toString());
+  }
+
+  static String destination(SharedPreferences p, String id) {
+    return p.getString("dest:" + id, "");
+  }
+
+  static void stageDestination(SharedPreferences.Editor edit, String id, String destination) {
+    edit.putString("dest:" + id, destination);
+  }
+
+  boolean save(JSONObject row, String destination, String receipt, boolean remember)
+      throws JSONException {
+    String id = row.getString("id");
+    row.put("_sheet", prefs.getString("sheet", null));
+    SharedPreferences.Editor edit = enqueue(prefs.edit(), row);
+    stageDestination(edit, id, destination);
+    if (receipt != null) SlipRepository.attach(edit, id, receipt);
+    if (remember) CategoryRepository.remember(edit, destination, row.optString("category"));
+    return edit.commit();
+  }
+
+  static void hold(SharedPreferences p, JSONObject row) {
+    String id = row.optString("id");
+    String key = "out-" + id;
+    // A stale dialog must never discard a newer edit.
+    if (!row.toString().equals(p.getString(key, null))) return;
+    p.edit().putString("held-" + key, row.toString()).remove(key).remove("conflict-" + id).apply();
+  }
+
+  JSONObject fetch(SyncRepository.Transport transport) throws Exception {
+    JSONObject reply = transport.send(request());
     if (!reply.optBoolean("ok") || !reply.optBoolean("partial")) return reply;
     if (reply.getString("id").equals(prefs.getString("cursorSheet", ""))) {
       if (reply.getJSONArray("removed").length() == 0
@@ -87,7 +161,7 @@ final class LedgerRepository {
       if (index.size() == reply.getInt("rowCount"))
         return reply.put("records", new JSONArray(index.values()));
     }
-    return Sync.send(prefs, new JSONObject().put("action", "list").put("delta", true));
+    return transport.send(new JSONObject().put("action", "list").put("delta", true));
   }
 
   SharedPreferences.Editor stage(JSONObject reply) throws JSONException {

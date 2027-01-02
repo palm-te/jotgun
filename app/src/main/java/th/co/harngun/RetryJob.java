@@ -6,16 +6,8 @@ import android.os.PersistableBundle;
 
 // One network-constrained job per group. Do not spin on a conflict or a paused recovery.
 public final class RetryJob extends JobService {
-  private static boolean queued(SharedPreferences p) {
-    if (!p.contains("url") || p.contains("recoveryJob") || p.contains("periodTarget")) return false;
-    for (String key : p.getAll().keySet())
-      if (key.startsWith("out-") && !p.getBoolean("conflict-" + key.substring(4), false))
-        return true;
-    return false;
-  }
-
   static void schedule(Context c, String id, SharedPreferences p) {
-    if (!queued(p)) return;
+    if (!SyncRepository.queued(p)) return;
     try {
       enqueue(c, id);
     } catch (IllegalStateException | SecurityException ignored) {
@@ -48,10 +40,10 @@ public final class RetryJob extends JobService {
             Groups.Entry entry = Groups.find(this, group);
             if (!group.equals(entry.id)) return;
             SharedPreferences p = Groups.prefs(this, group);
-            if (queued(p)) {
+            if (SyncRepository.queued(p)) {
               retry = true;
               Sync.run(p);
-              retry = queued(p);
+              retry = SyncRepository.queued(p);
             }
           } catch (Exception ignored) {
             // JobScheduler retries with backoff when Google Sheets cannot be reached.

@@ -267,14 +267,14 @@ final class SlipScreen {
             0xffe8f1ed,
             0xff46534e,
             () -> {
-              List<Recurring.Rule> rules = activity.recurring.loadRecurringRules(activity.p);
+              List<Recurring.Rule> rules = RecurringRepository.load(activity.p);
               for (Recurring.Rule rr : rules) {
                 if (rr.id.equals(item.rule.id)) {
                   Recurring.markHandled(rr, item.month, false);
                   break;
                 }
               }
-              activity.recurring.saveRecurringRules(activity.p, rules);
+              RecurringRepository.save(activity.p, rules);
               activity.ui.toast(t("ข้ามรายการประจำเดือนนี้แล้ว", "Skipped for this month"));
               activity.render();
             });
@@ -531,7 +531,7 @@ final class SlipScreen {
           dupMatch != null ? t("ข้าม (ซ้ำ)", "Skip dup") : t("ข้าม", "Skip"),
           () -> {
             String id = r.optString("photo");
-            activity.slips.edit().putString(id, "").apply();
+            SlipRepository.dismiss(activity.slips, id);
             new File(activity.getFilesDir(), id + ".jpg").delete();
             activity.render();
           });

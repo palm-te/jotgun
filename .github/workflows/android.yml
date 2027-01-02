@@ -75,9 +75,9 @@ jobs:
         run: |
           chmod +x gradlew
           if [ -f "$HOME/.jotgun-android/debug.keystore" ]; then
-            ANDROID_USER_HOME="$HOME/.jotgun-android" ./gradlew assembleDebug lintDebug
+            ANDROID_USER_HOME="$HOME/.jotgun-android" ./gradlew assembleDebug assembleDebugAndroidTest lintDebug
           else
-            ./gradlew assembleDebug lintDebug
+            ./gradlew assembleDebug assembleDebugAndroidTest lintDebug
           fi
 
       - name: Verify APK signing certificate
@@ -88,6 +88,24 @@ jobs:
             echo "$CERT"
             echo "$CERT" | grep -q "0ff346bddbe024b93c49197c4396f619965e7c24f922fc35e8c5b7723261ca25"
           fi
+
+      - name: Verify upgrade from signed 0.10.4 and run Android repository tests
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin downloads
+          git show FETCH_HEAD:v0.10.4/JotGun-0.10.4.apk > /tmp/JotGun-0.10.4.apk
+          echo '0d1b43ad66d651654c176df65ae13f06ede12c233cc76c31b5a244d1a96f9bf7  /tmp/JotGun-0.10.4.apk' | sha256sum -c -
+          sudo chmod 666 /dev/kvm
+
+      - name: Exercise Android storage and all four tabs on API 35
+        if: github.event_name != 'pull_request'
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          disable-animations: true
+          script: bash tests/android-upgrade.sh
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

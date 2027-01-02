@@ -10,7 +10,6 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class RecurringManager {
@@ -18,68 +17,6 @@ final class RecurringManager {
 
   RecurringManager(Main activity) {
     this.activity = activity;
-  }
-
-  List<Recurring.Rule> loadRecurringRules(SharedPreferences prefs) {
-    List<Recurring.Rule> list = new ArrayList<>();
-    try {
-      JSONArray arr = new JSONArray(prefs.getString("recurring_rules", "[]"));
-      for (int i = 0; i < arr.length(); i++) {
-        JSONObject o = arr.getJSONObject(i);
-        Recurring.Rule r = new Recurring.Rule();
-        r.id = o.optString("id", "");
-        r.type = o.optString("type", "expense");
-        r.description = o.optString("description", "");
-        r.amount = o.optString("amount", "");
-        r.category = o.optString("category", "");
-        r.paidBy = o.optString("paid_by", "");
-        r.split = o.optString("split", "");
-        r.paymentMethod = o.optString("payment_method", "โอนเงิน");
-        r.bank = o.optString("bank", "");
-        r.note = o.optString("note", "");
-        r.dayOfMonth = Recurring.clampDay(o.optInt("day_of_month", 1));
-        r.endOfMonth = o.optBoolean("end_of_month", false);
-        r.autoPost = o.optBoolean("auto_post", true);
-        r.totalInstallments = Math.max(0, o.optInt("total_installments", 0));
-        r.nextInstallment = Math.max(1, o.optInt("next_installment", 1));
-        r.startMonth = o.optString("start_month", "");
-        r.lastPostedMonth = o.optString("last_posted_month", "");
-        r.enabled = o.optBoolean("enabled", true);
-        if (!r.id.isEmpty()) list.add(r);
-      }
-    } catch (Exception ignored) {
-    }
-    return list;
-  }
-
-  void saveRecurringRules(SharedPreferences prefs, List<Recurring.Rule> rules) {
-    try {
-      JSONArray arr = new JSONArray();
-      for (Recurring.Rule r : rules) {
-        JSONObject o = new JSONObject();
-        o.put("id", r.id);
-        o.put("type", r.type);
-        o.put("description", r.description);
-        o.put("amount", r.amount);
-        o.put("category", r.category);
-        o.put("paid_by", r.paidBy);
-        o.put("split", r.split);
-        o.put("payment_method", r.paymentMethod);
-        o.put("bank", r.bank);
-        o.put("note", r.note);
-        o.put("day_of_month", Recurring.clampDay(r.dayOfMonth));
-        o.put("end_of_month", r.endOfMonth);
-        o.put("auto_post", r.autoPost);
-        o.put("total_installments", Math.max(0, r.totalInstallments));
-        o.put("next_installment", Math.max(1, r.nextInstallment));
-        o.put("start_month", r.startMonth == null ? "" : r.startMonth);
-        o.put("last_posted_month", r.lastPostedMonth == null ? "" : r.lastPostedMonth);
-        o.put("enabled", r.enabled);
-        arr.put(o);
-      }
-      prefs.edit().putString("recurring_rules", arr.toString()).apply();
-    } catch (Exception ignored) {
-    }
   }
 
   JSONObject buildRecurringRecord(Recurring.DueItem item, SharedPreferences prefs)
@@ -123,7 +60,7 @@ final class RecurringManager {
     } catch (Exception ignored) {
       return;
     }
-    List<Recurring.Rule> rules = loadRecurringRules(prefs);
+    List<Recurring.Rule> rules = RecurringRepository.load(prefs);
     boolean dirty = false;
     for (Recurring.Rule r : rules) {
       if (r.id.equals(ruleId)) {
@@ -136,11 +73,11 @@ final class RecurringManager {
         break;
       }
     }
-    if (dirty) saveRecurringRules(prefs, rules);
+    if (dirty) RecurringRepository.save(prefs, rules);
   }
 
   List<Recurring.DueItem> processRecurringAutoAndPending(Map<String, JSONObject> all) {
-    List<Recurring.Rule> rules = loadRecurringRules(activity.p);
+    List<Recurring.Rule> rules = RecurringRepository.load(activity.p);
     if (rules.isEmpty()) return Collections.emptyList();
     List<Recurring.DueItem> due = Recurring.evaluateDue(rules, LocalDate.now(), all.keySet());
     List<Recurring.DueItem> confirmQueue = new ArrayList<>();
@@ -151,7 +88,7 @@ final class RecurringManager {
         try {
           JSONObject rec = buildRecurringRecord(item, activity.p);
           rec.put("_sheet", activity.p.getString("sheet", null));
-          ed.putString("out-" + item.recordId, rec.toString());
+          LedgerRepository.enqueue(ed, rec);
           all.put(item.recordId, rec);
           Recurring.markHandled(item.rule, item.month, true);
           autoPosted++;
@@ -163,7 +100,7 @@ final class RecurringManager {
     }
     if (autoPosted > 0) {
       ed.apply();
-      saveRecurringRules(activity.p, rules);
+      RecurringRepository.save(activity.p, rules);
       activity.ui.toast(
           t(
               "✓ ลงรายการประจำอัตโนมัติแล้ว " + autoPosted + " รายการ",

@@ -243,9 +243,7 @@ final class SettingsScreen {
       LinearLayout syncCard = activity.ui.card();
       int max = activity.p.getInt("maxRows", 500),
           count = activity.p.getInt("remoteCount", cache.length());
-      int conflicts = 0;
-      for (String k : activity.p.getAll().keySet())
-        if (k.startsWith("conflict-") && activity.p.contains("out-" + k.substring(9))) conflicts++;
+      int conflicts = LedgerRepository.conflicts(activity.p);
       JSONArray bad = new JSONArray(activity.p.getString("badRows", "[]"));
       long last = activity.p.getLong("lastSync", 0);
       boolean ok = activity.p.getBoolean("syncOk", false);
@@ -498,7 +496,7 @@ final class SettingsScreen {
 
     // 3.5 Recurring Entries Card
     LinearLayout recCard = activity.ui.card();
-    List<Recurring.Rule> recRules = activity.recurring.loadRecurringRules(activity.p);
+    List<Recurring.Rule> recRules = RecurringRepository.load(activity.p);
     int activeRecCount = 0;
     for (Recurring.Rule rr : recRules)
       if (rr.enabled && !Recurring.isCompleted(rr)) activeRecCount++;

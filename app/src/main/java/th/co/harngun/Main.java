@@ -140,26 +140,7 @@ public class Main extends Activity {
     p = Groups.prefs(this, Groups.activeId(this));
     if (Groups.LOCAL_ID.equals(Groups.activeId(this)) && !p.getBoolean("namedV4", false)) {
       try {
-        SharedPreferences.Editor e =
-            p.edit().remove("url").remove("key").remove("member").remove("sheet").remove("cache");
-        String firstName = p.getString("member", "A").equals("B") ? "เพื่อน" : "ฉัน";
-        String otherName = firstName.equals("ฉัน") ? "เพื่อน" : "ฉัน";
-        for (String k : p.getAll().keySet())
-          if (k.startsWith("out-")) {
-            JSONObject row = new JSONObject(p.getString(k, ""));
-            boolean first = row.optString("paid_by").equals("A");
-            String split = row.optString("split");
-            row.put("paid_by", first ? firstName : otherName)
-                .put(
-                    "split",
-                    row.optString("type").equals("settlement")
-                        ? (first ? otherName : firstName)
-                        : split.equals("HALF")
-                            ? firstName + "," + otherName
-                            : split.equals("A") ? firstName : otherName);
-            e.putString(k, row.toString());
-          }
-        e.putBoolean("namedV4", true).commit();
+        MemberRepository.migrateLocal(p);
       } catch (Exception ex) {
         ui.toast(t("ตรวจรายการเก่าก่อนใช้งาน", "Review old entries before use"));
       }

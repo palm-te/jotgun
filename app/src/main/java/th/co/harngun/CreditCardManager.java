@@ -20,14 +20,12 @@ import java.io.IOException;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class CreditCardManager {
@@ -346,24 +344,7 @@ final class CreditCardManager {
     List<Statements.ExistingEntry> list = new ArrayList<>();
     for (Groups.Entry ge : Groups.list(activity)) {
       SharedPreferences gp = Groups.prefs(activity, ge.id);
-      Map<String, JSONObject> merged = new LinkedHashMap<>();
-      try {
-        JSONArray cache = new JSONArray(gp.getString("cache", "[]"));
-        for (int i = 0; i < cache.length(); i++) {
-          JSONObject r = cache.getJSONObject(i);
-          merged.put(r.optString("id"), r);
-        }
-      } catch (Exception ignored) {
-      }
-      for (String k : gp.getAll().keySet()) {
-        if (!k.startsWith("out-")) continue;
-        try {
-          JSONObject r = new JSONObject(gp.getString(k, ""));
-          merged.put(r.optString("id"), r);
-        } catch (Exception ignored) {
-        }
-      }
-      for (JSONObject r : merged.values()) {
+      for (JSONObject r : CreditCardRepository.candidates(gp)) {
         if ("void".equals(r.optString("status"))) continue;
         if (!"expense".equals(r.optString("type", "expense"))) continue;
         long cVal = 0;
@@ -373,7 +354,7 @@ final class CreditCardManager {
         }
         if (cVal <= 0) continue;
         String desc = r.optString("description");
-        String dest = gp.getString("dest:" + r.optString("id"), "");
+        String dest = LedgerRepository.destination(gp, r.optString("id"));
         if (!dest.isEmpty()
             && !desc.toLowerCase(Locale.ROOT).contains(dest.toLowerCase(Locale.ROOT)))
           desc = desc + " " + dest;
@@ -391,12 +372,9 @@ final class CreditCardManager {
       }
     }
     // Also include pending unconfirmed slips in shared inbox.
-    for (String k : activity.slips.getAll().keySet()) {
-      if (!k.startsWith("photo-")) continue;
-      String raw = activity.slips.getString(k, "");
-      if (raw.isEmpty()) continue;
+    for (JSONObject r : SlipRepository.inbox(activity.slips)) {
       try {
-        JSONObject r = new JSONObject(raw);
+        String k = r.getString("photo");
         long cVal = 0;
         try {
           cVal = cents(r.optString("amount"));
@@ -500,7 +478,7 @@ final class CreditCardManager {
           for (Statements.Item it : parsed) {
             if (it.category.isEmpty()) {
               String dk = destinationKey(it.description);
-              String saved = dk.isEmpty() ? "" : gp.getString("defaultCat:" + dk, "");
+              String saved = dk.isEmpty() ? "" : CategoryRepository.suggest(gp, dk);
               if (!saved.isEmpty() && catsSnapshot.contains(saved)) it.category = saved;
             }
           }
@@ -656,12 +634,7 @@ final class CreditCardManager {
                   .put("status", "active")
                   .put("version", "")
                   .put("change", UUID.randomUUID().toString());
-          j.put("_sheet", dst.getString("sheet", null));
-          ed.putString("out-" + id, j.toString());
-          ed.putString("dest:" + id, mr.item.description);
-          String dk = destinationKey(mr.item.description);
-          if (!dk.isEmpty() && !mr.item.category.isEmpty())
-            ed.putString("defaultCat:" + dk, mr.item.category);
+          CreditCardRepository.stage(dst, ed, j, mr.item.description, mr.item.category);
           fpsToRecord.add(mr.item.fingerprint);
           de.reviewState = PdfVault.REVIEW_SAVED;
           de.checked = false;
@@ -729,52 +702,6 @@ final class CreditCardManager {
   boolean mutateExistingEntry(String groupId, String entryId, String newAmount, boolean voidEntry) {
     if (groupId == null || groupId.isEmpty() || "__slip__".equals(groupId)) return false;
     SharedPreferences gp = Groups.prefs(activity, groupId);
-    JSONObject target = null;
-    String outRaw = gp.getString("out-" + entryId, "");
-    if (!outRaw.isEmpty()) {
-      try {
-        target = new JSONObject(outRaw);
-      } catch (Exception ignored) {
-      }
-    }
-    if (target == null) {
-      try {
-        JSONArray cache = new JSONArray(gp.getString("cache", "[]"));
-        for (int i = 0; i < cache.length(); i++) {
-          JSONObject r = cache.getJSONObject(i);
-          if (entryId.equals(r.optString("id"))) {
-            target = r;
-            break;
-          }
-        }
-      } catch (Exception ignored) {
-      }
-    }
-    if (target == null) return false;
-    try {
-      if (newAmount != null && !newAmount.isEmpty()) {
-        String oldSplit = target.optString("split");
-        if (Group.isCustomSplit(oldSplit)) {
-          long oldC = 0, newC = 0;
-          try {
-            oldC = cents(target.optString("amount"));
-          } catch (Exception ignored) {
-          }
-          try {
-            newC = cents(newAmount);
-          } catch (Exception ignored) {
-          }
-          if (newC > 0) {
-            target.put("split", Group.rescaleCustomSplit(oldSplit, oldC, newC));
-          }
-        }
-        target.put("amount", newAmount);
-      }
-      if (voidEntry) target.put("status", "void");
-      target.put("change", UUID.randomUUID().toString());
-      return gp.edit().putString("out-" + entryId, target.toString()).commit();
-    } catch (Exception ex) {
-      return false;
-    }
+    return CreditCardRepository.mutate(gp, entryId, newAmount, voidEntry);
   }
 }

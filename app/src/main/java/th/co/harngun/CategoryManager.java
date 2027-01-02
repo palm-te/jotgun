@@ -8,13 +8,11 @@ import android.view.Gravity;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import org.json.JSONArray;
-import org.json.JSONException;
 
 final class CategoryManager {
   private final Main activity;
@@ -28,7 +26,7 @@ final class CategoryManager {
   }
 
   List<String> categories(SharedPreferences prefs) {
-    return categories(prefs, prefs.getString("groupCategories", "[]"));
+    return CategoryRepository.categories(prefs);
   }
 
   List<String> categories(String base) {
@@ -36,30 +34,15 @@ final class CategoryManager {
   }
 
   List<String> categories(SharedPreferences prefs, String base) {
-    try {
-      JSONArray shared = new JSONArray(base);
-      List<String> values = new ArrayList<>();
-      for (int i = 0; i < shared.length(); i++) values.add(shared.getString(i));
-      if (!values.isEmpty()) return values;
-    } catch (JSONException ignored) {
-    }
-
-    return new ArrayList<>(
-        Arrays.asList(
-            prefs
-                .getString("categories", "อาหาร\nเดินทาง\nของใช้\nที่พัก\nสุขภาพ\nช้อปปิ้ง\nอื่น ๆ")
-                .split("\n")));
+    return CategoryRepository.categories(prefs, base);
   }
-
-  static final String DEFAULT_INCOME_CATEGORIES =
-      "เงินเดือน\nโบนัส\nรายได้เสริม\nดอกเบี้ย/ปันผล\nเงินคืน\nอื่น ๆ";
 
   List<String> incomeCategories() {
     return incomeCategories(activity.p);
   }
 
   List<String> incomeCategories(SharedPreferences prefs) {
-    return incomeCategories(prefs, prefs.getString("groupIncomeCategories", "[]"));
+    return CategoryRepository.incomeCategories(prefs);
   }
 
   List<String> incomeCategories(String base) {
@@ -67,15 +50,7 @@ final class CategoryManager {
   }
 
   List<String> incomeCategories(SharedPreferences prefs, String base) {
-    try {
-      JSONArray shared = new JSONArray(base);
-      List<String> values = new ArrayList<>();
-      for (int i = 0; i < shared.length(); i++) values.add(shared.getString(i));
-      if (!values.isEmpty()) return values;
-    } catch (JSONException ignored) {
-    }
-    return new ArrayList<>(
-        Arrays.asList(prefs.getString("incomeCategories", DEFAULT_INCOME_CATEGORIES).split("\n")));
+    return CategoryRepository.incomeCategories(prefs, base);
   }
 
   void manageCategories() {
@@ -87,7 +62,6 @@ final class CategoryManager {
     boolean group = prefs.contains("sheet");
     String groupKey = forIncome ? "groupIncomeCategories" : "groupCategories";
     String apiKey = forIncome ? "incomeCategoryApi" : "categoryApi";
-    String localKey = forIncome ? "incomeCategories" : "categories";
     String base = prefs.getString(groupKey, null);
     if (group && (base == null || !prefs.getBoolean(apiKey, true))) {
       activity.ui.toast(
@@ -127,7 +101,7 @@ final class CategoryManager {
       Set<String> old = new LinkedHashSet<>();
       for (SharedPreferences source :
           new SharedPreferences[] {prefs, activity.getSharedPreferences("ledger", 0)}) {
-        String local = source.getString(localKey, "");
+        String local = CategoryRepository.localExpenses(source);
         if (!local.isEmpty()) old.addAll(Arrays.asList(local.split("\n")));
       }
       old.removeAll(categories(base));
@@ -249,14 +223,7 @@ final class CategoryManager {
                     });
                 return;
               }
-              SharedPreferences.Editor edit =
-                  activity.p.edit().putString(localKey, String.join("\n", unique));
-              if (!forIncome) {
-                for (String key : activity.p.getAll().keySet())
-                  if (key.startsWith("defaultCat:")
-                      && !unique.contains(activity.p.getString(key, ""))) edit.remove(key);
-              }
-              edit.apply();
+              CategoryRepository.saveLocal(prefs, forIncome, unique);
               dialog.dismiss();
               activity.render();
             });

@@ -17,11 +17,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -114,19 +110,7 @@ final class BackupRecovery {
   void recoverSheetDialog() {
     int localCount = 0;
     try {
-      Set<String> ids = new HashSet<>();
-      JSONArray cache = new JSONArray(activity.p.getString("cache", "[]"));
-      for (int i = 0; i < cache.length(); i++) {
-        String rid = cache.getJSONObject(i).optString("id");
-        if (!rid.isEmpty()) ids.add(rid);
-      }
-      for (String k : activity.p.getAll().keySet()) {
-        if (k.startsWith("out-")) {
-          String rid = new JSONObject(activity.p.getString(k, "")).optString("id");
-          if (!rid.isEmpty()) ids.add(rid);
-        }
-      }
-      localCount = ids.size();
+      localCount = new LedgerRepository(activity.p).visible().size();
     } catch (Exception ignored) {
     }
     LinearLayout l = activity.ui.col();
@@ -239,21 +223,7 @@ final class BackupRecovery {
 
   void writeBackupFile(Uri uri, boolean asJson) {
     try {
-      Map<String, JSONObject> all = new LinkedHashMap<>();
-      JSONArray cache = new JSONArray(activity.p.getString("cache", "[]"));
-      for (int i = 0; i < cache.length(); i++) {
-        JSONObject r = cache.getJSONObject(i);
-        String rid = r.optString("id");
-        if (!rid.isEmpty()) all.put(rid, r);
-      }
-      for (String k : activity.p.getAll().keySet()) {
-        if (k.startsWith("out-")) {
-          JSONObject r = new JSONObject(activity.p.getString(k, ""));
-          String rid = r.optString("id");
-          if (!rid.isEmpty()) all.put(rid, r);
-        }
-      }
-      List<JSONObject> rows = new ArrayList<>(all.values());
+      List<JSONObject> rows = new ArrayList<>(new LedgerRepository(activity.p).visible());
       rows.sort((a, b) -> b.optString("date").compareTo(a.optString("date")));
 
       byte[] payload;
@@ -318,28 +288,26 @@ final class BackupRecovery {
           });
     }
     if (activity.tab == 3) {
-      for (String key : activity.p.getAll().keySet())
-        if (key.startsWith("held-out-")) {
-          JSONObject held = new JSONObject(activity.p.getString(key, ""));
-          LinearLayout box = activity.ui.card();
-          activity.ui.line(
-              box,
-              t("สำเนาในเครื่อง • ", "Local copy • ")
-                  + held.optString("date")
-                  + " • "
-                  + held.optString("description")
-                  + " ฿"
-                  + held.optString("amount"),
-              14);
-          activity.ui.muted(
-              box,
-              held.optString("paid_by")
-                  + " • "
-                  + held.optString("split")
-                  + " • "
-                  + held.optString("note"),
-              13);
-        }
+      for (JSONObject held : LedgerRepository.heldRows(activity.p)) {
+        LinearLayout box = activity.ui.card();
+        activity.ui.line(
+            box,
+            t("สำเนาในเครื่อง • ", "Local copy • ")
+                + held.optString("date")
+                + " • "
+                + held.optString("description")
+                + " ฿"
+                + held.optString("amount"),
+            14);
+        activity.ui.muted(
+            box,
+            held.optString("paid_by")
+                + " • "
+                + held.optString("split")
+                + " • "
+                + held.optString("note"),
+            13);
+      }
     }
     if (activity.p.contains("periodTarget")) {
       LinearLayout box = activity.ui.card();
@@ -347,47 +315,39 @@ final class BackupRecovery {
           box,
           t("เปลี่ยนชีตแล้ว • ยังไม่ส่งรายการรอบเดิม", "Sheet changed • Old entries are on hold"),
           15);
-      for (String key : activity.p.getAll().keySet())
-        if (key.startsWith("out-")) {
-          JSONObject item = new JSONObject(activity.p.getString(key, ""));
-          String target = activity.p.getString("periodTarget", "");
-          activity.ui.line(
+      for (JSONObject item : LedgerRepository.pendingRows(activity.p)) {
+        String target = activity.p.getString("periodTarget", "");
+        activity.ui.line(
+            box,
+            item.optString("date")
+                + " • "
+                + item.optString("description")
+                + " ฿"
+                + item.optString("amount"),
+            14);
+        if (target.equals(item.optString("_sheet"))) continue;
+        if (item.optString("version").isEmpty())
+          activity.ui.tonalButton(
               box,
-              item.optString("date")
-                  + " • "
-                  + item.optString("description")
-                  + " ฿"
-                  + item.optString("amount"),
-              14);
-          if (target.equals(item.optString("_sheet"))) continue;
-          if (item.optString("version").isEmpty())
-            activity.ui.tonalButton(
-                box,
-                t("อนุญาตส่งเข้ารอบใหม่", "Allow in new period"),
-                () -> {
-                  if (Main.syncing) return;
-                  try {
-                    item.put("_sheet", target);
-                    activity.p.edit().putString(key, item.toString()).apply();
-                    activity.sheets.sync();
-                  } catch (Exception ignored) {
-                  }
-                });
-          activity.ui.subtleButton(
-              box,
-              t("เก็บแยกในเครื่อง", "Keep local copy only"),
+              t("อนุญาตส่งเข้ารอบใหม่", "Allow in new period"),
               () -> {
                 if (Main.syncing) return;
-                activity
-                    .p
-                    .edit()
-                    .putString("held-" + key, item.toString())
-                    .remove(key)
-                    .remove("conflict-" + item.optString("id"))
-                    .apply();
-                activity.sheets.sync();
+                try {
+                  item.put("_sheet", target);
+                  LedgerRepository.enqueue(activity.p.edit(), item).apply();
+                  activity.sheets.sync();
+                } catch (Exception ignored) {
+                }
               });
-        }
+        activity.ui.subtleButton(
+            box,
+            t("เก็บแยกในเครื่อง", "Keep local copy only"),
+            () -> {
+              if (Main.syncing) return;
+              LedgerRepository.hold(activity.p, item);
+              activity.sheets.sync();
+            });
+      }
     }
   }
 }

@@ -303,7 +303,7 @@ class Photos {
             while ((n = in.read(buf)) != -1) md.update(buf, 0, n);
           }
           String id = "photo-" + android.util.Base64.encodeToString(md.digest(), 11);
-          if (!p.contains(id) || (picked != null && !p.getString(id, "").isEmpty())) {
+          if (SlipRepository.canRead(p,id,picked!=null)) {
             Bitmap b = decode(c, u, 2000);
             try {
               boolean trusted = Boolean.TRUE.equals(images.get(key));
@@ -398,8 +398,7 @@ class Photos {
                 if (!desc.isEmpty()) j.put("description", desc);
                 if (!cat.isEmpty()) j.put("category", cat);
                 if (aiUsed) j.put("ai", true);
-                p.edit().putString(id, j.toString()).commit();
-                found++;
+                if(SlipRepository.store(p,id,j))found++;
               }
             } finally {
               if (api != null) api.clear();
@@ -434,16 +433,7 @@ class Photos {
 
   static int upgradePendingWithAi(Context c, SharedPreferences p, List<String> cats) {
     List<JSONObject> pending = new ArrayList<>();
-    for (String k : p.getAll().keySet()) {
-      if (!k.startsWith("photo-")) continue;
-      String raw = p.getString(k, "");
-      if (raw.isEmpty()) continue;
-      try {
-        JSONObject j = new JSONObject(raw);
-        if (!j.optBoolean("ai", false)) pending.add(j);
-      } catch (Exception ignored) {
-      }
-    }
+    for(JSONObject j:SlipRepository.inbox(p))if(!j.optBoolean("ai",false))pending.add(j);
     if (pending.isEmpty()) return 0;
     pending.sort((a, b) -> b.optString("date").compareTo(a.optString("date")));
     int upgraded = 0;
@@ -466,8 +456,7 @@ class Photos {
             j.put("description", ai.optString("description"));
           if (!ai.optString("category").isEmpty()) j.put("category", ai.optString("category"));
           j.put("ai", true);
-          p.edit().putString(id, j.toString()).commit();
-          upgraded++;
+          if(SlipRepository.store(p,id,j))upgraded++;
         } finally {
           b.recycle();
         }
@@ -479,16 +468,6 @@ class Photos {
   }
 
   static List<String> currentCategories(SharedPreferences p) {
-    try {
-      JSONArray shared = new JSONArray(p.getString("groupCategories", "[]"));
-      List<String> values = new ArrayList<>();
-      for (int i = 0; i < shared.length(); i++) values.add(shared.getString(i));
-      if (!values.isEmpty()) return values;
-    } catch (JSONException ignored) {
-    }
-    return new ArrayList<>(
-        Arrays.asList(
-            p.getString("categories", "อาหาร\nเดินทาง\nของใช้\nที่พัก\nสุขภาพ\nช้อปปิ้ง\nอื่น ๆ")
-                .split("\n")));
+    return CategoryRepository.categories(p);
   }
 }
