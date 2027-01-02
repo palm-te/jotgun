@@ -51,15 +51,20 @@ jobs:
 
       - name: Decrypt signing keystore
         env:
+          SIGNING_KEYSTORE_GPG_BASE64: ${{ secrets.SIGNING_KEYSTORE_GPG_BASE64 }}
           SIGNING_RECOVERY_PASSWORD: ${{ secrets.SIGNING_RECOVERY_PASSWORD }}
         run: |
-          if [ -n "$SIGNING_RECOVERY_PASSWORD" ]; then
+          if [ -n "$SIGNING_KEYSTORE_GPG_BASE64" ] && [ -n "$SIGNING_RECOVERY_PASSWORD" ]; then
             umask 077
             mkdir -p "$HOME/.jotgun-android"
+            TMP_GPG="$HOME/.jotgun-android/debug.keystore.gpg"
+            trap 'rm -f "$TMP_GPG"' EXIT
+            printf '%s' "$SIGNING_KEYSTORE_GPG_BASE64" | tr -d '\r\n ' | base64 -d > "$TMP_GPG"
             printf '%s' "$SIGNING_RECOVERY_PASSWORD" | gpg --batch --yes \
               --passphrase-fd 0 --pinentry-mode loopback \
               --output "$HOME/.jotgun-android/debug.keystore" \
-              --decrypt signing/debug.keystore.gpg
+              --decrypt "$TMP_GPG"
+            rm -f "$TMP_GPG"
           fi
 
       - name: Build debug APK and run lint
@@ -83,7 +88,7 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JotGun-apk-${{ github.ref_name }}
+          name: JotGun-apk-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref_name }}
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
 

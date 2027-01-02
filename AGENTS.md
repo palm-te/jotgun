@@ -17,7 +17,7 @@ Project context and guardrails for AI agents working on `palm-te/jotgun` (from D
 - `app/src/main/res/values/strings.xml` & `values-en/strings.xml` — Localized launcher app name (`จดกัน` / `JotGun`).
 - `backend/Code.gs` — Standalone Google Apps Script Web App API for group sheets, invites, member renames, and shared categories.
 - `HarnGun-Sample-v3.1.xlsx` — Google Sheets template (`Transactions`, `Calc`, `Summary`, `Members`).
-- `signing/` — Encrypted backup of the Android signing keystore (`debug.keystore.gpg`) and recovery guide (`signing/README.md`).
+- `signing/` — Signing recovery guide (`signing/README.md`); encrypted keystore backup lives in private repo `palm-te/jotgun-signing` and Actions secret `SIGNING_KEYSTORE_GPG_BASE64`.
 - `.github/workflows/android.yml` — GitHub Actions CI & automated tag-release workflow.
 
 ## Critical Guardrails
@@ -33,7 +33,7 @@ Project context and guardrails for AI agents working on `palm-te/jotgun` (from D
 4. **Slip / Entry form layout (`Main.edit`):**
    - Keep slip image preview at `220dp` and keep high-frequency fields at the top: `Description → Amount → Destination → Category → Date → Type/Payer/Split → Payment method/Bank → Note`, so category auto-suggestion from `Destination` is immediately visible without scrolling past split checkboxes.
 5. **Signing key & secrets:**
-   - Never commit decrypted `.keystore`/`.jks` files or the recovery password.
+   - Never commit `.keystore`, `.jks`, `.gpg`, or recovery passwords to this public repo (encrypted backup is stored privately in `palm-te/jotgun-signing`).
    - Expected APK signing certificate SHA-256 (required to update over existing installs):
      `0ff346bddbe024b93c49197c4396f619965e7c24f922fc35e8c5b7723261ca25`.
 6. **Pure-data Google Sheets, formula budget & lock hygiene (`backend/Code.gs`):**
@@ -43,7 +43,7 @@ Project context and guardrails for AI agents working on `palm-te/jotgun` (from D
 
 ## Tests & CI/CD (GitHub-First Workflow)
 
-- **Automated CI (`.github/workflows/android.yml`):** Every push or PR to `main` runs `node tests/sheet.cjs`, `python3 tests/verify_template.py`, `RulesTest`, decrypts `signing/debug.keystore.gpg` using Actions secret `SIGNING_RECOVERY_PASSWORD`, runs `./gradlew assembleDebug lintDebug`, verifies the SHA-256 certificate with `apksigner`, and uploads the signed APK artifact.
+- **Automated CI (`.github/workflows/android.yml`):** Every push or PR to `main` runs `node tests/sheet.cjs`, `python3 tests/verify_template.py`, `RulesTest`, decrypts `SIGNING_KEYSTORE_GPG_BASE64` using Actions secret `SIGNING_RECOVERY_PASSWORD`, runs `./gradlew assembleDebug lintDebug`, verifies the SHA-256 certificate with `apksigner`, and uploads the signed APK artifact.
 - **Cutting a new release (e.g. `0.3.8`):**
   1. Increment `versionCode` and `versionName` in `app/build.gradle`.
   2. Update `README.md` with release notes.
