@@ -45,6 +45,7 @@ jobs:
             app/src/main/java/th/co/harngun/Group.java \
             app/src/main/java/th/co/harngun/Rules.java \
             app/src/main/java/th/co/harngun/I18n.java \
+            app/src/main/java/th/co/harngun/Recurring.java \
             tests/RulesTest.java
           java -cp /tmp/hgtest th.co.harngun.RulesTest
 

@@ -596,6 +596,63 @@ public class RulesTest {
     } catch (IllegalArgumentException expected) {
     }
 
+    // Recurring rules: free day clamping (1-31 / EOM), auto-post start-of-month, confirm on due date, installments & dedup
+    eq("2027-02-28", Recurring.scheduledDate(java.time.YearMonth.of(2027, 2), 31, false).toString());
+    eq("2028-02-29", Recurring.scheduledDate(java.time.YearMonth.of(2028, 2), 31, false).toString());
+    eq("2027-04-30", Recurring.scheduledDate(java.time.YearMonth.of(2027, 4), 15, true).toString());
+    eq("2027-01-20", Recurring.scheduledDate(java.time.YearMonth.of(2027, 1), 20, false).toString());
+    eq("ผ่อนรถ (13/48)", Recurring.formattedDescription("ผ่อนรถ", 13, 48));
+    eq("ผ่อนรถ (13/48)", Recurring.formattedDescription("ผ่อนรถ (13/48)", 13, 48));
+    eq("เงินเดือน", Recurring.formattedDescription("เงินเดือน", 0, 0));
+
+    Recurring.Rule carRule = new Recurring.Rule();
+    carRule.id = "car12345";
+    carRule.type = "expense";
+    carRule.description = "ผ่อนรถ";
+    carRule.amount = "12500.00";
+    carRule.dayOfMonth = 20;
+    carRule.autoPost = true;
+    carRule.totalInstallments = 48;
+    carRule.nextInstallment = 13;
+    carRule.startMonth = "2027-01";
+    carRule.enabled = true;
+
+    Recurring.Rule elecRule = new Recurring.Rule();
+    elecRule.id = "elc12345";
+    elecRule.type = "expense";
+    elecRule.description = "ค่าไฟ";
+    elecRule.amount = "1500.00";
+    elecRule.dayOfMonth = 20;
+    elecRule.autoPost = false; // Confirm first: only due on/after 20th!
+    elecRule.startMonth = "2027-01";
+    elecRule.enabled = true;
+
+    java.util.List<Recurring.Rule> recRules = java.util.Arrays.asList(carRule, elecRule);
+    // On Jan 5: autoPost carRule IS due (start-of-month commit, dated 2027-01-20), confirm elecRule is NOT due yet
+    java.util.List<Recurring.DueItem> jan5Due =
+        Recurring.evaluateDue(recRules, java.time.LocalDate.of(2027, 1, 5), new java.util.HashSet<>());
+    eq(1, jan5Due.size());
+    eq("rec_car12345_2027-01", jan5Due.get(0).recordId);
+    eq("2027-01-20", jan5Due.get(0).date.toString());
+    eq("ผ่อนรถ (13/48)", jan5Due.get(0).formattedDescription);
+
+    // Deterministic ID prevents duplicate posting
+    java.util.Set<String> seenIds = new java.util.HashSet<>();
+    seenIds.add("rec_car12345_2027-01");
+    eq(0, Recurring.evaluateDue(recRules, java.time.LocalDate.of(2027, 1, 5), seenIds).size());
+
+    // On Jan 20: confirm-first elecRule becomes due!
+    java.util.List<Recurring.DueItem> jan20Due =
+        Recurring.evaluateDue(recRules, java.time.LocalDate.of(2027, 1, 20), seenIds);
+    eq(1, jan20Due.size());
+    eq("rec_elc12345_2027-01", jan20Due.get(0).recordId);
+
+    // Final installment marks rule completed & disabled
+    carRule.nextInstallment = 48;
+    Recurring.markHandled(carRule, java.time.YearMonth.of(2027, 1), true);
+    eq(true, Recurring.isCompleted(carRule));
+    eq(false, carRule.enabled);
+
     System.out.println(count + " passed");
   }
 }

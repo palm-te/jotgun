@@ -2713,6 +2713,164 @@ public class Main extends Activity {
     dlg.show();
   }
 
+  String shortThaiDate(LocalDate d) {
+    if (d == null) return "";
+    String[] thM = {"ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."};
+    String[] enM = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    int m = Math.max(1, Math.min(12, d.getMonthValue())) - 1;
+    return d.getDayOfMonth() + " " + t(thM[m], enM[m]) + " " + d.getYear();
+  }
+
+  List<Recurring.Rule> loadRecurringRules(SharedPreferences prefs) {
+    List<Recurring.Rule> list = new ArrayList<>();
+    try {
+      JSONArray arr = new JSONArray(prefs.getString("recurring_rules", "[]"));
+      for (int i = 0; i < arr.length(); i++) {
+        JSONObject o = arr.getJSONObject(i);
+        Recurring.Rule r = new Recurring.Rule();
+        r.id = o.optString("id", "");
+        r.type = o.optString("type", "expense");
+        r.description = o.optString("description", "");
+        r.amount = o.optString("amount", "");
+        r.category = o.optString("category", "");
+        r.paidBy = o.optString("paid_by", "");
+        r.split = o.optString("split", "");
+        r.paymentMethod = o.optString("payment_method", "โอนเงิน");
+        r.bank = o.optString("bank", "");
+        r.note = o.optString("note", "");
+        r.dayOfMonth = Recurring.clampDay(o.optInt("day_of_month", 1));
+        r.endOfMonth = o.optBoolean("end_of_month", false);
+        r.autoPost = o.optBoolean("auto_post", true);
+        r.totalInstallments = Math.max(0, o.optInt("total_installments", 0));
+        r.nextInstallment = Math.max(1, o.optInt("next_installment", 1));
+        r.startMonth = o.optString("start_month", "");
+        r.lastPostedMonth = o.optString("last_posted_month", "");
+        r.enabled = o.optBoolean("enabled", true);
+        if (!r.id.isEmpty()) list.add(r);
+      }
+    } catch (Exception ignored) {
+    }
+    return list;
+  }
+
+  void saveRecurringRules(SharedPreferences prefs, List<Recurring.Rule> rules) {
+    try {
+      JSONArray arr = new JSONArray();
+      for (Recurring.Rule r : rules) {
+        JSONObject o = new JSONObject();
+        o.put("id", r.id);
+        o.put("type", r.type);
+        o.put("description", r.description);
+        o.put("amount", r.amount);
+        o.put("category", r.category);
+        o.put("paid_by", r.paidBy);
+        o.put("split", r.split);
+        o.put("payment_method", r.paymentMethod);
+        o.put("bank", r.bank);
+        o.put("note", r.note);
+        o.put("day_of_month", Recurring.clampDay(r.dayOfMonth));
+        o.put("end_of_month", r.endOfMonth);
+        o.put("auto_post", r.autoPost);
+        o.put("total_installments", Math.max(0, r.totalInstallments));
+        o.put("next_installment", Math.max(1, r.nextInstallment));
+        o.put("start_month", r.startMonth == null ? "" : r.startMonth);
+        o.put("last_posted_month", r.lastPostedMonth == null ? "" : r.lastPostedMonth);
+        o.put("enabled", r.enabled);
+        arr.put(o);
+      }
+      prefs.edit().putString("recurring_rules", arr.toString()).apply();
+    } catch (Exception ignored) {
+    }
+  }
+
+  JSONObject buildRecurringRecord(Recurring.DueItem item, SharedPreferences prefs) throws Exception {
+    String[] roster = names(prefs);
+    List<String> rosterList = Arrays.asList(roster);
+    String payer = rosterList.contains(item.rule.paidBy) ? item.rule.paidBy : member(prefs);
+    String splitVal = item.rule.split;
+    if ("income".equals(item.rule.type) || "transfer".equals(item.rule.type)) {
+      splitVal = payer;
+    } else if (splitVal == null || splitVal.isEmpty()) {
+      splitVal = payer;
+    }
+    return new JSONObject()
+        .put("id", item.recordId)
+        .put("date", item.date.toString())
+        .put("type", item.rule.type)
+        .put("description", item.formattedDescription)
+        .put("amount", item.rule.amount)
+        .put("paid_by", payer)
+        .put("split", splitVal)
+        .put("category", item.rule.category)
+        .put("note", item.rule.note)
+        .put("status", "active")
+        .put("payment_method", item.rule.paymentMethod)
+        .put("bank", item.rule.bank)
+        .put("source", "App");
+  }
+
+  void markRecurringConfirmedByRecordId(SharedPreferences prefs, String recId) {
+    if (!Recurring.isRecurringRecordId(recId)) return;
+    // Format: rec_<ruleId>_YYYY-MM
+    int lastUs = recId.lastIndexOf('_');
+    if (lastUs <= 4 || lastUs + 1 >= recId.length()) return;
+    String ruleId = recId.substring(4, lastUs);
+    String ymStr = recId.substring(lastUs + 1);
+    YearMonth ym;
+    try {
+      ym = YearMonth.parse(ymStr);
+    } catch (Exception ignored) {
+      return;
+    }
+    List<Recurring.Rule> rules = loadRecurringRules(prefs);
+    boolean dirty = false;
+    for (Recurring.Rule r : rules) {
+      if (r.id.equals(ruleId)) {
+        if (r.lastPostedMonth == null
+            || r.lastPostedMonth.isEmpty()
+            || ymStr.compareTo(r.lastPostedMonth) > 0) {
+          Recurring.markHandled(r, ym, true);
+          dirty = true;
+        }
+        break;
+      }
+    }
+    if (dirty) saveRecurringRules(prefs, rules);
+  }
+
+  List<Recurring.DueItem> processRecurringAutoAndPending(Map<String, JSONObject> all) {
+    List<Recurring.Rule> rules = loadRecurringRules(p);
+    if (rules.isEmpty()) return Collections.emptyList();
+    List<Recurring.DueItem> due = Recurring.evaluateDue(rules, LocalDate.now(), all.keySet());
+    List<Recurring.DueItem> confirmQueue = new ArrayList<>();
+    int autoPosted = 0;
+    SharedPreferences.Editor ed = p.edit();
+    for (Recurring.DueItem item : due) {
+      if (item.rule.autoPost) {
+        try {
+          JSONObject rec = buildRecurringRecord(item, p);
+          ed.putString("out-" + item.recordId, rec.toString());
+          all.put(item.recordId, rec);
+          Recurring.markHandled(item.rule, item.month, true);
+          autoPosted++;
+        } catch (Exception ignored) {
+        }
+      } else {
+        confirmQueue.add(item);
+      }
+    }
+    if (autoPosted > 0) {
+      ed.apply();
+      saveRecurringRules(p, rules);
+      toast(
+          t(
+              "✓ ลงรายการประจำอัตโนมัติแล้ว " + autoPosted + " รายการ",
+              "✓ Auto-posted " + autoPosted + " recurring entries"));
+      if (p.contains("sheet")) sync();
+    }
+    return confirmQueue;
+  }
+
   void render() {
     if (isDestroyed() || isFinishing()) return;
     boolean groupMode = p.contains("sheet");
@@ -2743,6 +2901,7 @@ public class Main extends Activity {
           pending++;
         }
       }
+      List<Recurring.DueItem> dueConfirm = processRecurringAutoAndPending(all);
       inbox.sort(
           (a, b) -> {
             int cmp = b.optString("date").compareTo(a.optString("date"));
@@ -2760,7 +2919,7 @@ public class Main extends Activity {
       List<PdfVault.DraftStatement> pdfDrafts = PdfVault.listDrafts(this);
       int pdfPendingTotal = 0;
       for (PdfVault.DraftStatement ds : pdfDrafts) pdfPendingTotal += ds.pendingCount();
-      lastInboxCount = inbox.size() + pdfPendingTotal;
+      lastInboxCount = inbox.size() + pdfPendingTotal + dueConfirm.size();
       updateNavLabels();
       List<JSONObject> rows = new ArrayList<>(all.values());
       rows.sort((a, b) -> b.optString("date").compareTo(a.optString("date")));
@@ -3250,7 +3409,17 @@ public class Main extends Activity {
         LinearLayout sMid = new LinearLayout(this);
         sMid.setOrientation(LinearLayout.VERTICAL);
         TextView sHead = new TextView(this);
-        if (pdfPendingTotal > 0 && !inbox.isEmpty()) {
+        if (!dueConfirm.isEmpty() && (pdfPendingTotal > 0 || !inbox.isEmpty())) {
+          sHead.setText(
+              t(
+                  "รายการประจำรอยืนยัน " + dueConfirm.size() + " • สลิป " + (inbox.size() + pdfPendingTotal),
+                  dueConfirm.size() + " recurring due • " + (inbox.size() + pdfPendingTotal) + " slips"));
+        } else if (!dueConfirm.isEmpty()) {
+          sHead.setText(
+              t(
+                  "รายการประจำถึงกำหนด " + dueConfirm.size() + " รายการ",
+                  dueConfirm.size() + " recurring due"));
+        } else if (pdfPendingTotal > 0 && !inbox.isEmpty()) {
           sHead.setText(
               t(
                   "สลิป " + inbox.size() + " ใบ • บิลบัตร " + pdfPendingTotal + " รายการ",
@@ -3270,9 +3439,11 @@ public class Main extends Activity {
         sMid.addView(sHead, -2, -2);
         TextView sSub = new TextView(this);
         sSub.setText(
-            pdfPendingTotal > 0
-                ? t("แตะเพื่อทำต่อจากจุดเดิมหรือตรวจสลิป", "Tap to resume bill review or check slips")
-                : t("แตะเพื่อตรวจสอบหรือนำเข้า PDF", "Tap to review slips or import PDF"));
+            !dueConfirm.isEmpty()
+                ? t("แตะเพื่อยืนยันยอดและบันทึกเข้าชีต", "Tap to confirm amount and post to sheet")
+                : (pdfPendingTotal > 0
+                    ? t("แตะเพื่อทำต่อจากจุดเดิมหรือตรวจสลิป", "Tap to resume bill review or check slips")
+                    : t("แตะเพื่อตรวจสอบหรือนำเข้า PDF", "Tap to review slips or import PDF")));
         sSub.setTextSize(12);
         sSub.setTextColor(0xff55635d);
         sMid.addView(sSub, -2, -2);
@@ -3534,6 +3705,102 @@ public class Main extends Activity {
                 render();
               });
           ctrl.addView(scanBtns, -1, -2);
+        }
+        if (!dueConfirm.isEmpty()) {
+          TextView recHdr =
+              line(
+                  body,
+                  t(
+                      "รายการประจำถึงกำหนด (" + dueConfirm.size() + ")",
+                      "Recurring due (" + dueConfirm.size() + ")"),
+                  12.5f);
+          recHdr.setTextColor(0xff006b5b);
+          recHdr.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          recHdr.setPadding(dp(4), dp(4), dp(4), dp(2));
+          for (Recurring.DueItem item : dueConfirm) {
+            boolean isInc = "income".equals(item.rule.type);
+            boolean isTrf = "transfer".equals(item.rule.type);
+            int bg = isInc ? 0xffe5f7ef : isTrf ? 0xffeceffe : 0xfffdeceb;
+            int fg = isInc ? 0xff0f8a5f : isTrf ? 0xff3b5ccc : 0xffc63d32;
+            String ico = isInc ? "↙" : isTrf ? "⇄" : "↗";
+            String sign = isInc ? "+" : isTrf ? "" : "-";
+
+            LinearLayout rc = card();
+            LinearLayout topR = row();
+            TextView lead = new TextView(this);
+            lead.setText(ico);
+            lead.setTextSize(16);
+            lead.setTextColor(fg);
+            lead.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            lead.setGravity(Gravity.CENTER);
+            style(lead, bg, 12, 0);
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(36), dp(36));
+            lLp.setMargins(0, 0, dp(10), 0);
+            topR.addView(lead, lLp);
+
+            LinearLayout mid = new LinearLayout(this);
+            mid.setOrientation(LinearLayout.VERTICAL);
+            TextView nm = new TextView(this);
+            nm.setText(item.formattedDescription);
+            nm.setTextSize(14.5f);
+            nm.setTextColor(0xff141d1a);
+            nm.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            mid.addView(nm, -1, -2);
+            TextView sub = new TextView(this);
+            sub.setText(
+                t("กำหนด ", "Due ")
+                    + shortThaiDate(item.date)
+                    + (item.rule.category.isEmpty() ? "" : " • " + item.rule.category));
+            sub.setTextSize(12);
+            sub.setTextColor(0xff55635d);
+            mid.addView(sub, -1, -2);
+            topR.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
+
+            TextView av = new TextView(this);
+            try {
+              av.setText(sign + baht(cents(item.rule.amount)));
+            } catch (Exception ignored) {
+              av.setText(sign + "฿" + item.rule.amount);
+            }
+            av.setTextSize(14.5f);
+            av.setTextColor(fg);
+            av.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            topR.addView(av, -2, -2);
+            rc.addView(topR, -1, -2);
+
+            LinearLayout actRow = row();
+            LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(-1, -2);
+            arLp.setMargins(0, dp(8), 0, 0);
+            chipButton(
+                actRow,
+                t("ยืนยัน / แก้ยอด", "Confirm / Edit"),
+                0xff006b5b,
+                0xffffffff,
+                () -> {
+                  try {
+                    edit(buildRecurringRecord(item, p));
+                  } catch (Exception ignored) {
+                  }
+                });
+            chipButton(
+                actRow,
+                t("ข้ามเดือนนี้", "Skip month"),
+                0xffe8f1ed,
+                0xff46534e,
+                () -> {
+                  List<Recurring.Rule> rules = loadRecurringRules(p);
+                  for (Recurring.Rule rr : rules) {
+                    if (rr.id.equals(item.rule.id)) {
+                      Recurring.markHandled(rr, item.month, false);
+                      break;
+                    }
+                  }
+                  saveRecurringRules(p, rules);
+                  toast(t("ข้ามรายการประจำเดือนนี้แล้ว", "Skipped for this month"));
+                  render();
+                });
+            rc.addView(actRow, arLp);
+          }
         }
         if (!pdfDrafts.isEmpty()) {
           TextView draftHdr = line(body, t("บิลบัตรเครดิตค้างตรวจ", "Saved card bill drafts"), 12.5f);
@@ -3935,6 +4202,14 @@ public class Main extends Activity {
             badge(metaRow, t("โอนเอง", "Transfer"), typeBg, typeFg);
           else
             badge(metaRow, catName.isEmpty() ? t("รายจ่าย", "Expense") : catName, typeBg, typeFg);
+          if (Recurring.isRecurringRecordId(r.optString("id"))) {
+            boolean isFuture = r.optString("date").compareTo(LocalDate.now().toString()) > 0;
+            badge(
+                metaRow,
+                isFuture ? t("↻ ล่วงหน้า", "↻ Upcoming") : t("↻ ประจำ", "↻ Recurring"),
+                isFuture ? 0xffe6f4ef : 0xffedf4f1,
+                isFuture ? 0xff006b5b : 0xff46534e);
+          }
           TextView subMeta = new TextView(this);
           subMeta.setText(
               isInc
@@ -4339,6 +4614,40 @@ public class Main extends Activity {
                 : t("ตั้งค่า API Key", "Set API Key"),
             this::configureGemini);
         aiCard.addView(aiBtns, -1, -2);
+
+        // 3.5 Recurring Entries Card
+        LinearLayout recCard = card();
+        List<Recurring.Rule> recRules = loadRecurringRules(p);
+        int activeRecCount = 0;
+        for (Recurring.Rule rr : recRules) if (rr.enabled && !Recurring.isCompleted(rr)) activeRecCount++;
+        LinearLayout recHead = row();
+        TextView recTitle = new TextView(this);
+        recTitle.setText(t("รายการประจำอัตโนมัติ", "Recurring entries"));
+        recTitle.setTextSize(15);
+        recTitle.setTextColor(0xff141d1a);
+        recTitle.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        recHead.addView(recTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        badge(
+            recHead,
+            activeRecCount > 0
+                ? t(activeRecCount + " รายการ", activeRecCount + " active")
+                : t("ยังไม่ตั้งค่า", "None"),
+            activeRecCount > 0 ? 0xffe6f4ef : 0xffe8f1ed,
+            activeRecCount > 0 ? 0xff006b5b : 0xff46534e);
+        recCard.addView(recHead, -1, -2);
+        muted(
+            recCard,
+            t(
+                "ตั้งเงินเดือน ผ่อนรถ หรือค่าใช้จ่ายประจำ (เลือกลงอัตโนมัติต้นเดือนหรือรอยืนยันเมื่อถึงวัน)",
+                "Schedule salary, installments, or fixed bills (auto-post monthly or confirm when due)"),
+            12);
+        LinearLayout recBtnRow = row();
+        tonalButton(
+            recBtnRow,
+            t("จัดการรายการประจำ →", "Manage recurring →"),
+            this::openRecurringManager);
+        recCard.addView(recBtnRow, -1, -2);
+        recCard.setOnClickListener(v -> openRecurringManager());
 
         // 4. PDF Passwords Card
         LinearLayout pdfCard = card();
@@ -4857,6 +5166,911 @@ public class Main extends Activity {
     return c;
   }
 
+  void openRecurringManager() {
+    Dialog dlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
+    root.setBackgroundColor(0xfff4f8f6);
+    root.setOnApplyWindowInsetsListener(
+        (view, insets) -> {
+          view.setPadding(
+              insets.getSystemWindowInsetLeft(),
+              insets.getSystemWindowInsetTop(),
+              insets.getSystemWindowInsetRight(),
+              insets.getSystemWindowInsetBottom());
+          return insets.consumeSystemWindowInsets();
+        });
+
+    Runnable[] rebuild = {null};
+    LinearLayout topBar = row();
+    topBar.setPadding(dp(14), dp(12), dp(14), dp(10));
+    TextView backBtn = new TextView(this);
+    backBtn.setText("←");
+    backBtn.setTextSize(19);
+    backBtn.setTextColor(0xff141d1a);
+    backBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    backBtn.setGravity(Gravity.CENTER);
+    style(backBtn, 0xffffffff, 16, 0xffe0eae6);
+    backBtn.setOnClickListener(v -> dlg.dismiss());
+    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+    bLp.setMargins(0, 0, dp(10), 0);
+    topBar.addView(backBtn, bLp);
+
+    LinearLayout titleCol = new LinearLayout(this);
+    titleCol.setOrientation(LinearLayout.VERTICAL);
+    TextView hdr = new TextView(this);
+    hdr.setText(t("รายการประจำอัตโนมัติ", "Recurring entries"));
+    hdr.setTextSize(17);
+    hdr.setTextColor(0xff141d1a);
+    hdr.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    titleCol.addView(hdr, -2, -2);
+    TextView subHdr = new TextView(this);
+    subHdr.setText(t("เก็บกฎในเครื่อง • กันลงซ้ำอัตโนมัติ", "Stored on-device • Auto deduped"));
+    subHdr.setTextSize(11.5f);
+    subHdr.setTextColor(0xff55635d);
+    titleCol.addView(subHdr, -2, -2);
+    topBar.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1));
+
+    chipButton(
+        topBar,
+        t("＋ เพิ่ม", "＋ Add"),
+        0xff006b5b,
+        0xffffffff,
+        () -> openRecurringEditor(null, () -> rebuild[0].run()));
+    root.addView(topBar, -1, -2);
+
+    ScrollView sv = new ScrollView(this);
+    LinearLayout content = new LinearLayout(this);
+    content.setOrientation(LinearLayout.VERTICAL);
+    content.setPadding(dp(14), dp(4), dp(14), dp(24));
+    sv.addView(content, -1, -2);
+    root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+
+    rebuild[0] =
+        () -> {
+          content.removeAllViews();
+          List<Recurring.Rule> rules = loadRecurringRules(p);
+          long incSum = 0, expSum = 0;
+          for (Recurring.Rule r : rules) {
+            if (!r.enabled || Recurring.isCompleted(r)) continue;
+            try {
+              long amtC = cents(r.amount);
+              if ("income".equals(r.type)) incSum += amtC;
+              else if ("expense".equals(r.type)) expSum += amtC;
+            } catch (Exception ignored) {
+            }
+          }
+
+          // Summary card
+          LinearLayout sumCard = sheetCard(content);
+          LinearLayout sumRow = row();
+          LinearLayout incBox = new LinearLayout(this);
+          incBox.setOrientation(LinearLayout.VERTICAL);
+          incBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+          style(incBox, 0xffe5f7ef, 16, 0);
+          TextView incL = line(incBox, t("↙ รายรับประจำ/เดือน", "↙ Monthly income"), 11.5f);
+          incL.setTextColor(0xff3f5e53);
+          TextView incV = line(incBox, "+" + baht(incSum), 16f);
+          incV.setTextColor(0xff0f8a5f);
+          incV.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, -2, 1);
+          ilp.setMargins(0, 0, dp(4), 0);
+          sumRow.addView(incBox, ilp);
+
+          LinearLayout expBox = new LinearLayout(this);
+          expBox.setOrientation(LinearLayout.VERTICAL);
+          expBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+          style(expBox, 0xfffdeceb, 16, 0);
+          TextView expL = line(expBox, t("↗ รายจ่ายประจำ/เดือน", "↗ Monthly expense"), 11.5f);
+          expL.setTextColor(0xff6b4b48);
+          TextView expV = line(expBox, "-" + baht(expSum), 16f);
+          expV.setTextColor(0xffc63d32);
+          expV.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+          LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, -2, 1);
+          elp.setMargins(dp(4), 0, 0, 0);
+          sumRow.addView(expBox, elp);
+          sumCard.addView(sumRow, -1, -2);
+
+          if (rules.isEmpty()) {
+            LinearLayout emp = sheetCard(content);
+            TextView et = line(emp, t("ยังไม่มีรายการประจำ", "No recurring rules yet"), 15f);
+            et.setTextColor(0xff141d1a);
+            et.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            muted(
+                emp,
+                t(
+                    "กด \"＋ เพิ่ม\" ด้านบน เพื่อตั้งเงินเดือน ผ่อนรถ ค่าเน็ต หรือรายการที่โอนอัตโนมัติทุกเดือน",
+                    "Tap \"＋ Add\" above to schedule salary, car installments, or monthly bills"),
+                12.5f);
+            return;
+          }
+
+          rules.sort(
+              (a, b) -> {
+                boolean ac = a.enabled && !Recurring.isCompleted(a);
+                boolean bc = b.enabled && !Recurring.isCompleted(b);
+                if (ac != bc) return ac ? -1 : 1;
+                int da = a.endOfMonth ? 32 : a.dayOfMonth;
+                int db = b.endOfMonth ? 32 : b.dayOfMonth;
+                return Integer.compare(da, db);
+              });
+
+          LocalDate today = LocalDate.now();
+          for (Recurring.Rule r : rules) {
+            boolean isInc = "income".equals(r.type);
+            boolean isTrf = "transfer".equals(r.type);
+            boolean completed = Recurring.isCompleted(r);
+            int bg = isInc ? 0xffe5f7ef : isTrf ? 0xffeceffe : 0xfffdeceb;
+            int fg = isInc ? 0xff0f8a5f : isTrf ? 0xff3b5ccc : 0xffc63d32;
+            String ico = isInc ? "↙" : isTrf ? "⇄" : "↗";
+            String sign = isInc ? "+" : isTrf ? "" : "-";
+
+            LinearLayout rc = sheetCard(content);
+            if (!r.enabled || completed) rc.setAlpha(0.65f);
+
+            LinearLayout topR = row();
+            topR.setOnClickListener(v -> openRecurringEditor(r, () -> rebuild[0].run()));
+            TextView lead = new TextView(this);
+            lead.setText(ico);
+            lead.setTextSize(16);
+            lead.setTextColor(fg);
+            lead.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            lead.setGravity(Gravity.CENTER);
+            style(lead, bg, 12, 0);
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+            lLp.setMargins(0, 0, dp(10), 0);
+            topR.addView(lead, lLp);
+
+            LinearLayout mid = new LinearLayout(this);
+            mid.setOrientation(LinearLayout.VERTICAL);
+            TextView nm = new TextView(this);
+            nm.setText(r.description);
+            nm.setTextSize(15);
+            nm.setTextColor(0xff141d1a);
+            nm.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            mid.addView(nm, -1, -2);
+            String dayStr =
+                r.endOfMonth
+                    ? t("วันสิ้นเดือน", "End of month")
+                    : t("ทุกวันที่ " + r.dayOfMonth, "Day " + r.dayOfMonth);
+            String modeStr =
+                r.autoPost
+                    ? t("อัตโนมัติต้นเดือน", "Auto-post")
+                    : t("รอยืนยันเมื่อถึงวัน", "Confirm when due");
+            TextView meta = new TextView(this);
+            meta.setText(dayStr + " • " + modeStr);
+            meta.setTextSize(11.5f);
+            meta.setTextColor(0xff55635d);
+            mid.addView(meta, -1, -2);
+            topR.addView(mid, new LinearLayout.LayoutParams(0, -2, 1));
+
+            TextView av = new TextView(this);
+            try {
+              av.setText(sign + baht(cents(r.amount)));
+            } catch (Exception ignored) {
+              av.setText(sign + "฿" + r.amount);
+            }
+            av.setTextSize(15);
+            av.setTextColor(fg);
+            av.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            topR.addView(av, -2, -2);
+            rc.addView(topR, -1, -2);
+
+            if (r.totalInstallments > 0) {
+              LinearLayout progBox = new LinearLayout(this);
+              progBox.setOrientation(LinearLayout.VERTICAL);
+              progBox.setPadding(dp(10), dp(8), dp(10), dp(8));
+              style(progBox, 0xfff4f8f6, 12, 0);
+              LinearLayout pHead = row();
+              int doneCount = Math.min(r.totalInstallments, Math.max(0, r.nextInstallment - 1));
+              int remain = Math.max(0, r.totalInstallments - doneCount);
+              TextView pLeft = new TextView(this);
+              pLeft.setText(
+                  completed
+                      ? t("ผ่อนครบแล้ว ✓ (" + r.totalInstallments + "/" + r.totalInstallments + ")",
+                          "Completed ✓ (" + r.totalInstallments + "/" + r.totalInstallments + ")")
+                      : t(
+                          "งวดถัดไป " + r.nextInstallment + " / " + r.totalInstallments,
+                          "Next " + r.nextInstallment + " / " + r.totalInstallments));
+              pLeft.setTextSize(11.5f);
+              pLeft.setTextColor(0xff005144);
+              pLeft.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+              pHead.addView(pLeft, new LinearLayout.LayoutParams(0, -2, 1));
+              TextView pRight = new TextView(this);
+              pRight.setText(
+                  completed
+                      ? t("จบแล้ว", "Done")
+                      : t("เหลือ " + remain + " งวด", remain + " left"));
+              pRight.setTextSize(11.5f);
+              pRight.setTextColor(0xff5c6b66);
+              pHead.addView(pRight, -2, -2);
+              progBox.addView(pHead, -1, -2);
+
+              LinearLayout track = new LinearLayout(this);
+              track.setOrientation(LinearLayout.HORIZONTAL);
+              track.setWeightSum(100f);
+              style(track, 0xffdce7e3, 6, 0);
+              float pctW = Math.min(100f, Math.max(2f, (doneCount * 100f) / r.totalInstallments));
+              View fill = new View(this);
+              style(fill, 0xff006b5b, 6, 0);
+              track.addView(fill, new LinearLayout.LayoutParams(0, dp(6), pctW));
+              if (pctW < 100f)
+                track.addView(new View(this), new LinearLayout.LayoutParams(0, dp(6), 100f - pctW));
+              LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(-1, dp(6));
+              tLp.setMargins(0, dp(5), 0, 0);
+              progBox.addView(track, tLp);
+
+              LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(-1, -2);
+              pbLp.setMargins(0, dp(8), 0, 0);
+              rc.addView(progBox, pbLp);
+            }
+
+            View div = new View(this);
+            div.setBackgroundColor(0xffeef4f1);
+            LinearLayout.LayoutParams dvLp = new LinearLayout.LayoutParams(-1, Math.max(1, dp(1)));
+            dvLp.setMargins(0, dp(9), 0, dp(8));
+            rc.addView(div, dvLp);
+
+            LinearLayout foot = row();
+            YearMonth nextYm = Recurring.nextDueMonth(r, today);
+            String nextLabel =
+                completed
+                    ? t("ครบกำหนดแล้ว", "Completed")
+                    : (nextYm != null
+                        ? t("ถัดไป ", "Next ")
+                            + shortThaiDate(Recurring.scheduledDate(nextYm, r.dayOfMonth, r.endOfMonth))
+                        : "");
+            badge(foot, nextLabel, 0xffe6f4ef, 0xff006b5b);
+            foot.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+
+            if (!completed && nextYm != null) {
+              chipButton(
+                  foot,
+                  t("ลงงวดนี้เลย", "Post now"),
+                  0xfff4f8f6,
+                  0xff141d1a,
+                  () -> {
+                    try {
+                      LocalDate sched = Recurring.scheduledDate(nextYm, r.dayOfMonth, r.endOfMonth);
+                      String recId = Recurring.recordId(r.id, nextYm);
+                      int inst = r.totalInstallments > 0 ? r.nextInstallment : 0;
+                      String desc = Recurring.formattedDescription(r.description, inst, r.totalInstallments);
+                      Recurring.DueItem dueNow =
+                          new Recurring.DueItem(r, nextYm, sched, recId, inst, desc);
+                      edit(buildRecurringRecord(dueNow, p), () -> rebuild[0].run());
+                    } catch (Exception ignored) {
+                    }
+                  });
+            }
+            if (!completed) {
+              chipButton(
+                  foot,
+                  r.enabled ? t("เปิดอยู่", "On") : t("หยุดพัก", "Paused"),
+                  r.enabled ? 0xffcdeee4 : 0xffe8f1ed,
+                  r.enabled ? 0xff005144 : 0xff5c6b66,
+                  () -> {
+                    List<Recurring.Rule> allRules = loadRecurringRules(p);
+                    for (Recurring.Rule item : allRules) {
+                      if (item.id.equals(r.id)) {
+                        item.enabled = !item.enabled;
+                        break;
+                      }
+                    }
+                    saveRecurringRules(p, allRules);
+                    rebuild[0].run();
+                  });
+            }
+            rc.addView(foot, -1, -2);
+          }
+        };
+
+    rebuild[0].run();
+    dlg.setOnDismissListener(d -> render());
+    dlg.setContentView(root);
+    dlg.show();
+  }
+
+  void openRecurringEditor(Recurring.Rule existing, Runnable onChanged) {
+    boolean isEdit = existing != null;
+    Recurring.Rule draft = new Recurring.Rule();
+    if (isEdit) {
+      draft.id = existing.id;
+      draft.type = existing.type;
+      draft.description = existing.description;
+      draft.amount = existing.amount;
+      draft.category = existing.category;
+      draft.paidBy = existing.paidBy;
+      draft.split = existing.split;
+      draft.paymentMethod = existing.paymentMethod;
+      draft.bank = existing.bank;
+      draft.note = existing.note;
+      draft.dayOfMonth = existing.dayOfMonth;
+      draft.endOfMonth = existing.endOfMonth;
+      draft.autoPost = existing.autoPost;
+      draft.totalInstallments = existing.totalInstallments;
+      draft.nextInstallment = existing.nextInstallment;
+      draft.startMonth = existing.startMonth;
+      draft.lastPostedMonth = existing.lastPostedMonth;
+      draft.enabled = existing.enabled;
+    } else {
+      draft.id = Recurring.newRuleId();
+      draft.paidBy = member();
+      draft.split = member();
+      draft.dayOfMonth = LocalDate.now().getDayOfMonth();
+      draft.startMonth = YearMonth.now().toString();
+    }
+
+    Dialog dlg = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
+    if (dlg.getWindow() != null)
+      dlg.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
+    root.setBackgroundColor(0xfff4f8f6);
+    root.setOnApplyWindowInsetsListener(
+        (view, insets) -> {
+          view.setPadding(
+              insets.getSystemWindowInsetLeft(),
+              insets.getSystemWindowInsetTop(),
+              insets.getSystemWindowInsetRight(),
+              insets.getSystemWindowInsetBottom());
+          return insets.consumeSystemWindowInsets();
+        });
+
+    LinearLayout topBar = row();
+    topBar.setPadding(dp(14), dp(12), dp(14), dp(10));
+    TextView backBtn = new TextView(this);
+    backBtn.setText("←");
+    backBtn.setTextSize(19);
+    backBtn.setTextColor(0xff141d1a);
+    backBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    backBtn.setGravity(Gravity.CENTER);
+    style(backBtn, 0xffffffff, 16, 0xffe0eae6);
+    backBtn.setOnClickListener(v -> dlg.dismiss());
+    LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+    bLp.setMargins(0, 0, dp(10), 0);
+    topBar.addView(backBtn, bLp);
+
+    TextView hdr = new TextView(this);
+    hdr.setText(isEdit ? t("แก้ไขรายการประจำ", "Edit recurring rule") : t("เพิ่มรายการประจำ", "Add recurring rule"));
+    hdr.setTextSize(17);
+    hdr.setTextColor(0xff141d1a);
+    hdr.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    topBar.addView(hdr, new LinearLayout.LayoutParams(0, -2, 1));
+
+    if (isEdit) {
+      chipButton(
+          topBar,
+          t("ลบ", "Delete"),
+          0xfffdeceb,
+          0xffc63d32,
+          () ->
+              new AlertDialog.Builder(this)
+                  .setTitle(t("ลบรายการประจำนี้?", "Delete this recurring rule?"))
+                  .setMessage(
+                      t(
+                          "รายการที่บันทึกไปแล้วในชีตจะไม่ถูกลบ",
+                          "Entries already posted to the sheet will not be deleted"))
+                  .setPositiveButton(
+                      t("ลบ", "Delete"),
+                      (d, w) -> {
+                        List<Recurring.Rule> allRules = loadRecurringRules(p);
+                        allRules.removeIf(x -> x.id.equals(existing.id));
+                        saveRecurringRules(p, allRules);
+                        dlg.dismiss();
+                        if (onChanged != null) onChanged.run();
+                      })
+                  .setNegativeButton(t("ยกเลิก", "Cancel"), null)
+                  .show());
+    }
+    root.addView(topBar, -1, -2);
+
+    ScrollView sv = new ScrollView(this);
+    LinearLayout l = new LinearLayout(this);
+    l.setOrientation(LinearLayout.VERTICAL);
+    l.setPadding(dp(14), dp(4), dp(14), dp(24));
+    sv.addView(l, -1, -2);
+    root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+
+    // Card 1: Type, Title, Amount, Category
+    LinearLayout c1 = sheetCard(l);
+    String[] typeCodes = {"expense", "income", "transfer"};
+    String[] typeLabels = {
+      t("↗ รายจ่าย", "↗ Expense"), t("↙ รายรับ", "↙ Income"), t("⇄ โอนเอง", "⇄ Transfer")
+    };
+    int[] typeColors = {0xffc63d32, 0xff0f8a5f, 0xff3b5ccc};
+    TextView[] typeBtns = new TextView[3];
+    LinearLayout typeSeg = row();
+    typeSeg.setPadding(dp(4), dp(4), dp(4), dp(4));
+    style(typeSeg, 0xffeef5f2, 18, 0);
+    for (int i = 0; i < 3; i++) {
+      TextView tb = new TextView(this);
+      tb.setText(typeLabels[i]);
+      tb.setTextSize(12.5f);
+      tb.setGravity(Gravity.CENTER);
+      tb.setPadding(dp(6), dp(8), dp(6), dp(8));
+      typeBtns[i] = tb;
+      typeSeg.addView(tb, new LinearLayout.LayoutParams(0, -2, 1));
+    }
+    LinearLayout.LayoutParams tsLp = new LinearLayout.LayoutParams(-1, -2);
+    tsLp.setMargins(0, 0, 0, dp(10));
+    c1.addView(typeSeg, tsLp);
+
+    EditText titleEt = field(c1, t("ชื่อรายการ", "Title"), draft.description);
+    titleEt.setHint(t("เช่น ผ่อนรถ, เงินเดือน, ค่าเน็ต", "e.g. Car loan, Salary, Internet"));
+    EditText amtEt = field(c1, t("ยอดเงิน (บาท)", "Amount (THB)"), draft.amount);
+    amtEt.setInputType(8194);
+    amtEt.setHint("0.00");
+
+    TextView catLbl = line(c1, t("หมวดหมู่", "Category"), 12.5f);
+    catLbl.setTextColor(0xff46534e);
+    catLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    FlowLayout catFlow = new FlowLayout(this);
+    catFlow.setPadding(0, dp(4), 0, dp(4));
+    c1.addView(catFlow, -1, -2);
+
+    // Card 2: Schedule (Free day 1-31 / EOM, Mode, Installments, Live Preview)
+    LinearLayout c2 = sheetCard(l);
+    TextView schLbl = line(c2, t("ลงทุกวันที่ (เลือกได้อิสระ 1–31)", "Day of month (1–31 or End of month)"), 12.5f);
+    schLbl.setTextColor(0xff46534e);
+    schLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+
+    LinearLayout dayRow = row();
+    LinearLayout dayStepper = row();
+    dayStepper.setPadding(dp(6), dp(4), dp(6), dp(4));
+    style(dayStepper, 0xfff4f8f6, 14, 0xffd9e5e0);
+    TextView dayMinus = new TextView(this);
+    dayMinus.setText("−");
+    dayMinus.setTextSize(17);
+    dayMinus.setTextColor(0xff005144);
+    dayMinus.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    dayMinus.setGravity(Gravity.CENTER);
+    style(dayMinus, 0xffffffff, 10, 0);
+    dayStepper.addView(dayMinus, new LinearLayout.LayoutParams(dp(30), dp(30)));
+
+    EditText dayEt = new EditText(this);
+    dayEt.setSingleLine();
+    dayEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+    dayEt.setGravity(Gravity.CENTER);
+    dayEt.setTextSize(15);
+    dayEt.setTextColor(0xff141d1a);
+    dayEt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    dayEt.setBackground(null);
+    dayEt.setText(String.valueOf(draft.dayOfMonth));
+    dayStepper.addView(dayEt, new LinearLayout.LayoutParams(0, -2, 1));
+
+    TextView dayPlus = new TextView(this);
+    dayPlus.setText("+");
+    dayPlus.setTextSize(17);
+    dayPlus.setTextColor(0xff005144);
+    dayPlus.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    dayPlus.setGravity(Gravity.CENTER);
+    style(dayPlus, 0xffffffff, 10, 0);
+    dayStepper.addView(dayPlus, new LinearLayout.LayoutParams(dp(30), dp(30)));
+    LinearLayout.LayoutParams dsLp = new LinearLayout.LayoutParams(0, -2, 1);
+    dsLp.setMargins(0, 0, dp(8), 0);
+    dayRow.addView(dayStepper, dsLp);
+
+    TextView eomBtn = new TextView(this);
+    eomBtn.setText(t("วันสิ้นเดือน", "End of month"));
+    eomBtn.setTextSize(12.5f);
+    eomBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    eomBtn.setPadding(dp(12), dp(9), dp(12), dp(9));
+    dayRow.addView(eomBtn, -2, -2);
+    LinearLayout.LayoutParams drLp = new LinearLayout.LayoutParams(-1, -2);
+    drLp.setMargins(0, dp(4), 0, dp(6));
+    c2.addView(dayRow, drLp);
+
+    FlowLayout quickDays = new FlowLayout(this);
+    int[] qDayVals = {1, 5, 10, 15, 20, 25, 28};
+    TextView[] qDayBtns = new TextView[qDayVals.length];
+    for (int i = 0; i < qDayVals.length; i++) {
+      TextView qd = new TextView(this);
+      qd.setText(String.valueOf(qDayVals[i]));
+      qd.setTextSize(12);
+      qd.setPadding(dp(10), dp(5), dp(10), dp(5));
+      qDayBtns[i] = qd;
+      quickDays.addView(qd);
+    }
+    c2.addView(quickDays, -1, -2);
+
+    TextView modeLbl = line(c2, t("วิธีลงรายการในแต่ละเดือน", "Posting mode"), 12.5f);
+    modeLbl.setTextColor(0xff46534e);
+    modeLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    modeLbl.setPadding(0, dp(8), 0, dp(4));
+    LinearLayout modeSeg = row();
+    modeSeg.setPadding(dp(4), dp(4), dp(4), dp(4));
+    style(modeSeg, 0xffeef5f2, 18, 0);
+    TextView autoModeBtn = new TextView(this);
+    autoModeBtn.setText(t("ลงอัตโนมัติ (ต้นเดือน)", "Auto-post (1st of mo)"));
+    autoModeBtn.setTextSize(12);
+    autoModeBtn.setGravity(Gravity.CENTER);
+    autoModeBtn.setPadding(dp(6), dp(8), dp(6), dp(8));
+    modeSeg.addView(autoModeBtn, new LinearLayout.LayoutParams(0, -2, 1));
+    TextView confModeBtn = new TextView(this);
+    confModeBtn.setText(t("รอยืนยันเมื่อถึงวัน", "Confirm on due date"));
+    confModeBtn.setTextSize(12);
+    confModeBtn.setGravity(Gravity.CENTER);
+    confModeBtn.setPadding(dp(6), dp(8), dp(6), dp(8));
+    modeSeg.addView(confModeBtn, new LinearLayout.LayoutParams(0, -2, 1));
+    c2.addView(modeSeg, -1, -2);
+
+    TextView instLbl = line(c2, t("จำนวนงวด", "Installments"), 12.5f);
+    instLbl.setTextColor(0xff46534e);
+    instLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    instLbl.setPadding(0, dp(10), 0, dp(4));
+    boolean[] limitedMode = {draft.totalInstallments > 0};
+    LinearLayout instSeg = row();
+    instSeg.setPadding(dp(4), dp(4), dp(4), dp(4));
+    style(instSeg, 0xffeef5f2, 18, 0);
+    TextView foreverBtn = new TextView(this);
+    foreverBtn.setText(t("ทำซ้ำเรื่อยๆ", "Repeat forever"));
+    foreverBtn.setTextSize(12.5f);
+    foreverBtn.setGravity(Gravity.CENTER);
+    foreverBtn.setPadding(dp(6), dp(8), dp(6), dp(8));
+    instSeg.addView(foreverBtn, new LinearLayout.LayoutParams(0, -2, 1));
+    TextView limitedBtn = new TextView(this);
+    limitedBtn.setText(t("จำกัดจำนวนงวด", "Fixed installments"));
+    limitedBtn.setTextSize(12.5f);
+    limitedBtn.setGravity(Gravity.CENTER);
+    limitedBtn.setPadding(dp(6), dp(8), dp(6), dp(8));
+    instSeg.addView(limitedBtn, new LinearLayout.LayoutParams(0, -2, 1));
+    c2.addView(instSeg, -1, -2);
+
+    LinearLayout instInputs = row();
+    LinearLayout.LayoutParams iiLp = new LinearLayout.LayoutParams(-1, -2);
+    iiLp.setMargins(0, dp(8), 0, 0);
+    LinearLayout curCol = new LinearLayout(this);
+    curCol.setOrientation(LinearLayout.VERTICAL);
+    EditText curInstEt =
+        field(curCol, t("งวดถัดไป (งวดที่)", "Next installment #"), String.valueOf(Math.max(1, draft.nextInstallment)));
+    curInstEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+    LinearLayout.LayoutParams ccl = new LinearLayout.LayoutParams(0, -2, 1);
+    ccl.setMargins(0, 0, dp(6), 0);
+    instInputs.addView(curCol, ccl);
+
+    LinearLayout maxCol = new LinearLayout(this);
+    maxCol.setOrientation(LinearLayout.VERTICAL);
+    EditText maxInstEt =
+        field(maxCol, t("จำนวนงวดทั้งหมด", "Total installments"), draft.totalInstallments > 0 ? String.valueOf(draft.totalInstallments) : "48");
+    maxInstEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+    LinearLayout.LayoutParams mcl = new LinearLayout.LayoutParams(0, -2, 1);
+    mcl.setMargins(dp(6), 0, 0, 0);
+    instInputs.addView(maxCol, mcl);
+    c2.addView(instInputs, iiLp);
+
+    TextView previewTv = new TextView(this);
+    previewTv.setTextSize(12);
+    previewTv.setTextColor(0xff005144);
+    previewTv.setPadding(dp(12), dp(9), dp(12), dp(9));
+    style(previewTv, 0xffe6f4ef, 14, 0xffc6e6dc);
+    LinearLayout.LayoutParams pvLp = new LinearLayout.LayoutParams(-1, -2);
+    pvLp.setMargins(0, dp(10), 0, 0);
+    c2.addView(previewTv, pvLp);
+
+    // Card 3: Payer / Split & Payment Method / Bank / Note
+    LinearLayout c3 = sheetCard(l);
+    List<String> ids = new ArrayList<>(Arrays.asList(names()));
+    TextView payerLbl = line(c3, t("คนจ่าย", "Paid by"), 12.5f);
+    payerLbl.setTextColor(0xff46534e);
+    payerLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    FlowLayout payerFlow = new FlowLayout(this);
+    payerFlow.setPadding(0, dp(2), 0, dp(8));
+    c3.addView(payerFlow, -1, -2);
+
+    LinearLayout splitSec = new LinearLayout(this);
+    splitSec.setOrientation(LinearLayout.VERTICAL);
+    long initCents = 0;
+    try {
+      initCents = cents(draft.amount);
+    } catch (Exception ignored) {
+    }
+    SplitController splitCtrl =
+        new SplitController(
+            splitSec,
+            ids,
+            initCents,
+            draft.split,
+            () -> {
+              try {
+                return cents(str(amtEt));
+              } catch (Exception ignored) {
+                return 0L;
+              }
+            });
+    c3.addView(splitSec, -1, -2);
+
+    TextView methLbl = line(c3, t("ช่องทาง", "Method"), 12.5f);
+    methLbl.setTextColor(0xff46534e);
+    methLbl.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    FlowLayout methFlow = new FlowLayout(this);
+    methFlow.setPadding(0, dp(2), 0, dp(8));
+    c3.addView(methFlow, -1, -2);
+
+    EditText noteEt = field(c3, t("หมายเหตุ (ไม่บังคับ)", "Note (optional)"), draft.note);
+
+    Runnable[] refreshEditor = {null};
+    refreshEditor[0] =
+        () -> {
+          boolean isExp = "expense".equals(draft.type);
+          boolean isInc = "income".equals(draft.type);
+          for (int i = 0; i < 3; i++) {
+            boolean act = typeCodes[i].equals(draft.type);
+            style(typeBtns[i], act ? typeColors[i] : 0x00000000, 14, 0);
+            typeBtns[i].setTextColor(act ? 0xffffffff : 0xff46534e);
+            typeBtns[i].setTypeface(Typeface.DEFAULT, act ? Typeface.BOLD : Typeface.NORMAL);
+          }
+
+          catLbl.setVisibility((isExp || isInc) ? View.VISIBLE : View.GONE);
+          catFlow.setVisibility((isExp || isInc) ? View.VISIBLE : View.GONE);
+          catFlow.removeAllViews();
+          if (isExp || isInc) {
+            List<String> cats = isInc ? incomeCategories() : categories();
+            for (String cName : cats) {
+              m3Chip(
+                  catFlow,
+                  cName,
+                  cName.equals(draft.category),
+                  () -> {
+                    draft.category = cName.equals(draft.category) ? "" : cName;
+                    refreshEditor[0].run();
+                  });
+            }
+          }
+
+          dayStepper.setAlpha(draft.endOfMonth ? 0.45f : 1f);
+          style(eomBtn, draft.endOfMonth ? 0xff006b5b : 0xfff4f8f6, 14, draft.endOfMonth ? 0 : 0xffd9e5e0);
+          eomBtn.setTextColor(draft.endOfMonth ? 0xffffffff : 0xff141d1a);
+          for (int i = 0; i < qDayVals.length; i++) {
+            boolean on = !draft.endOfMonth && qDayVals[i] == draft.dayOfMonth;
+            style(qDayBtns[i], on ? 0xffcdeee4 : 0xffffffff, 14, on ? 0xff006b5b : 0xffe0eae6);
+            qDayBtns[i].setTextColor(on ? 0xff005144 : 0xff5c6b66);
+            qDayBtns[i].setTypeface(Typeface.DEFAULT, on ? Typeface.BOLD : Typeface.NORMAL);
+          }
+
+          style(autoModeBtn, draft.autoPost ? 0xff006b5b : 0x00000000, 14, 0);
+          autoModeBtn.setTextColor(draft.autoPost ? 0xffffffff : 0xff46534e);
+          autoModeBtn.setTypeface(Typeface.DEFAULT, draft.autoPost ? Typeface.BOLD : Typeface.NORMAL);
+          style(confModeBtn, !draft.autoPost ? 0xff006b5b : 0x00000000, 14, 0);
+          confModeBtn.setTextColor(!draft.autoPost ? 0xffffffff : 0xff46534e);
+          confModeBtn.setTypeface(Typeface.DEFAULT, !draft.autoPost ? Typeface.BOLD : Typeface.NORMAL);
+
+          style(foreverBtn, !limitedMode[0] ? 0xff006b5b : 0x00000000, 14, 0);
+          foreverBtn.setTextColor(!limitedMode[0] ? 0xffffffff : 0xff46534e);
+          foreverBtn.setTypeface(Typeface.DEFAULT, !limitedMode[0] ? Typeface.BOLD : Typeface.NORMAL);
+          style(limitedBtn, limitedMode[0] ? 0xff006b5b : 0x00000000, 14, 0);
+          limitedBtn.setTextColor(limitedMode[0] ? 0xffffffff : 0xff46534e);
+          limitedBtn.setTypeface(Typeface.DEFAULT, limitedMode[0] ? Typeface.BOLD : Typeface.NORMAL);
+          instInputs.setVisibility(limitedMode[0] ? View.VISIBLE : View.GONE);
+
+          payerLbl.setText(isInc ? t("เข้าบัญชีใคร", "Received by") : t("คนจ่าย", "Paid by"));
+          payerFlow.removeAllViews();
+          for (String id : ids) {
+            m3Chip(
+                payerFlow,
+                id,
+                id.equals(draft.paidBy),
+                () -> {
+                  draft.paidBy = id;
+                  refreshEditor[0].run();
+                });
+          }
+          splitSec.setVisibility(isExp ? View.VISIBLE : View.GONE);
+
+          methFlow.removeAllViews();
+          String[] mLabels = methodLabels(methods);
+          for (int i = 1; i < methods.length; i++) {
+            String key = methods[i];
+            m3Chip(
+                methFlow,
+                mLabels[i],
+                key.equals(draft.paymentMethod),
+                () -> {
+                  draft.paymentMethod = key;
+                  refreshEditor[0].run();
+                });
+          }
+
+          // Live preview with exact date!
+          int curI = 1, maxI = 0;
+          if (limitedMode[0]) {
+            try {
+              curI = Math.max(1, Integer.parseInt(str(curInstEt)));
+            } catch (Exception ignored) {
+            }
+            try {
+              maxI = Math.max(1, Integer.parseInt(str(maxInstEt)));
+            } catch (Exception ignored) {
+            }
+          }
+          String sampleTitle =
+              Recurring.formattedDescription(
+                  str(titleEt).isEmpty() ? t("รายการประจำ", "Recurring item") : str(titleEt),
+                  maxI > 0 ? curI : 0,
+                  maxI);
+          YearMonth nextYm = Recurring.nextDueMonth(draft, LocalDate.now());
+          if (nextYm == null) nextYm = YearMonth.now();
+          LocalDate nextDate = Recurring.scheduledDate(nextYm, draft.dayOfMonth, draft.endOfMonth);
+          String modeNote =
+              draft.autoPost
+                  ? t("ลงอัตโนมัติต้นเดือน (รวมใน Chart ทันที)", "Auto-posts at start of month (included in Chart)")
+                  : t("แจ้งรอยืนยันเมื่อถึงวันที่ " + shortThaiDate(nextDate), "Prompts to confirm on " + shortThaiDate(nextDate));
+          previewTv.setText(
+              t("ตัวอย่างรอบถัดไป: ", "Next preview: ")
+                  + sampleTitle
+                  + "\n"
+                  + t("• วันที่ลงรายการ: ", "• Entry date: ")
+                  + shortThaiDate(nextDate)
+                  + "\n• "
+                  + modeNote);
+        };
+
+    for (int i = 0; i < 3; i++) {
+      final String tc = typeCodes[i];
+      typeBtns[i].setOnClickListener(
+          v -> {
+            draft.type = tc;
+            draft.category = "";
+            refreshEditor[0].run();
+          });
+    }
+    dayMinus.setOnClickListener(
+        v -> {
+          draft.endOfMonth = false;
+          draft.dayOfMonth = Recurring.clampDay(draft.dayOfMonth - 1);
+          dayEt.setText(String.valueOf(draft.dayOfMonth));
+          refreshEditor[0].run();
+        });
+    dayPlus.setOnClickListener(
+        v -> {
+          draft.endOfMonth = false;
+          draft.dayOfMonth = Recurring.clampDay(draft.dayOfMonth + 1);
+          dayEt.setText(String.valueOf(draft.dayOfMonth));
+          refreshEditor[0].run();
+        });
+    eomBtn.setOnClickListener(
+        v -> {
+          draft.endOfMonth = !draft.endOfMonth;
+          refreshEditor[0].run();
+        });
+    for (int i = 0; i < qDayVals.length; i++) {
+      final int qv = qDayVals[i];
+      qDayBtns[i].setOnClickListener(
+          v -> {
+            draft.endOfMonth = false;
+            draft.dayOfMonth = qv;
+            dayEt.setText(String.valueOf(qv));
+            refreshEditor[0].run();
+          });
+    }
+    autoModeBtn.setOnClickListener(
+        v -> {
+          draft.autoPost = true;
+          refreshEditor[0].run();
+        });
+    confModeBtn.setOnClickListener(
+        v -> {
+          draft.autoPost = false;
+          refreshEditor[0].run();
+        });
+    foreverBtn.setOnClickListener(
+        v -> {
+          limitedMode[0] = false;
+          refreshEditor[0].run();
+        });
+    limitedBtn.setOnClickListener(
+        v -> {
+          limitedMode[0] = true;
+          refreshEditor[0].run();
+        });
+
+    android.text.TextWatcher liveWatch =
+        new android.text.TextWatcher() {
+          public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
+          public void onTextChanged(CharSequence s, int st, int b, int c) {}
+          public void afterTextChanged(android.text.Editable s) {
+            try {
+              int parsed = Integer.parseInt(str(dayEt));
+              if (parsed >= 1 && parsed <= 31) {
+                draft.dayOfMonth = parsed;
+                draft.endOfMonth = false;
+              }
+            } catch (Exception ignored) {
+            }
+            refreshEditor[0].run();
+          }
+        };
+    dayEt.addTextChangedListener(liveWatch);
+    titleEt.addTextChangedListener(liveWatch);
+    curInstEt.addTextChangedListener(liveWatch);
+    maxInstEt.addTextChangedListener(liveWatch);
+
+    TextView saveBtn = new TextView(this);
+    saveBtn.setText(t("บันทึกรายการประจำ", "Save recurring rule"));
+    saveBtn.setTextSize(15);
+    saveBtn.setTextColor(0xffffffff);
+    saveBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    saveBtn.setGravity(Gravity.CENTER);
+    saveBtn.setPadding(dp(16), dp(13), dp(16), dp(13));
+    style(saveBtn, 0xff006b5b, 22, 0);
+    saveBtn.setOnClickListener(
+        v -> {
+          String tName = str(titleEt);
+          if (tName.isEmpty()) {
+            toast(t("กรอกชื่อรายการ", "Enter a title"));
+            return;
+          }
+          long amtCents;
+          String amtStr;
+          try {
+            amtCents = cents(str(amtEt));
+            if (amtCents <= 0) throw new IllegalArgumentException();
+            amtStr = java.math.BigDecimal.valueOf(amtCents, 2).toPlainString();
+          } catch (Exception ex) {
+            toast(t("กรอกยอดเงินให้ถูกต้อง", "Enter a valid amount"));
+            return;
+          }
+          try {
+            draft.dayOfMonth = Recurring.clampDay(Integer.parseInt(str(dayEt)));
+          } catch (Exception ignored) {
+          }
+          draft.description = tName;
+          draft.amount = amtStr;
+          draft.note = str(noteEt);
+          if ("expense".equals(draft.type)) {
+            String[] splitErr = {""};
+            String sp = splitCtrl.buildSplitOrError(amtCents, splitErr);
+            if (sp.isEmpty()) {
+              toast(splitErr[0].isEmpty() ? t("เลือกผู้ร่วมหาร", "Select split members") : splitErr[0]);
+              return;
+            }
+            draft.split = sp;
+          } else {
+            draft.split = draft.paidBy;
+          }
+          if (limitedMode[0]) {
+            int curI = 1, maxI = 12;
+            try {
+              curI = Math.max(1, Integer.parseInt(str(curInstEt)));
+            } catch (Exception ignored) {
+            }
+            try {
+              maxI = Math.max(1, Integer.parseInt(str(maxInstEt)));
+            } catch (Exception ignored) {
+            }
+            draft.totalInstallments = maxI;
+            draft.nextInstallment = curI;
+            draft.enabled = curI <= maxI;
+          } else {
+            draft.totalInstallments = 0;
+            draft.nextInstallment = 1;
+          }
+          if (draft.startMonth == null || draft.startMonth.isEmpty()) {
+            draft.startMonth = YearMonth.now().toString();
+          }
+          List<Recurring.Rule> allRules = loadRecurringRules(p);
+          boolean replaced = false;
+          for (int i = 0; i < allRules.size(); i++) {
+            if (allRules.get(i).id.equals(draft.id)) {
+              allRules.set(i, draft);
+              replaced = true;
+              break;
+            }
+          }
+          if (!replaced) allRules.add(draft);
+          saveRecurringRules(p, allRules);
+          toast(t("บันทึกรายการประจำเรียบร้อย", "Recurring rule saved"));
+          dlg.dismiss();
+          if (onChanged != null) onChanged.run();
+        });
+    LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(-1, -2);
+    svLp.setMargins(0, dp(4), 0, dp(12));
+    l.addView(saveBtn, svLp);
+
+    refreshEditor[0].run();
+    dlg.setContentView(root);
+    dlg.show();
+  }
+
   void edit(JSONObject r) {
     edit(r, null);
   }
@@ -5333,6 +6547,231 @@ public class Main extends Activity {
     cancel.setChecked(r.optString("status").equals("void"));
     if (existing) payCard.addView(cancel);
 
+    // === Optional Recurring Shortcut Card (for new Expense / Income entries) ===
+    LinearLayout recShortcutCard = sheetCard(l);
+    recShortcutCard.setVisibility(!existing ? View.VISIBLE : View.GONE);
+    CheckBox recEnableCb = new CheckBox(this);
+    recEnableCb.setText(t("ตั้งเป็นรายการประจำทุกเดือน", "Repeat monthly"));
+    recEnableCb.setTextSize(14);
+    recEnableCb.setTextColor(0xff141d1a);
+    recEnableCb.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    recShortcutCard.addView(recEnableCb, -1, -2);
+
+    LinearLayout recFieldsBox = new LinearLayout(this);
+    recFieldsBox.setOrientation(LinearLayout.VERTICAL);
+    recFieldsBox.setVisibility(View.GONE);
+    int initRecDay = LocalDate.now().getDayOfMonth();
+    try {
+      initRecDay = LocalDate.parse(dateIso[0]).getDayOfMonth();
+    } catch (Exception ignored) {
+    }
+    int[] recDayRef = {Recurring.clampDay(initRecDay)};
+    boolean[] recEomRef = {false};
+    boolean[] recAutoRef = {true};
+
+    LinearLayout rDayRow = row();
+    LinearLayout rDayStep = row();
+    rDayStep.setPadding(dp(6), dp(3), dp(6), dp(3));
+    style(rDayStep, 0xfff4f8f6, 14, 0xffd9e5e0);
+    TextView rDayMin = new TextView(this);
+    rDayMin.setText("−");
+    rDayMin.setTextSize(16);
+    rDayMin.setTextColor(0xff005144);
+    rDayMin.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    rDayMin.setGravity(Gravity.CENTER);
+    style(rDayMin, 0xffffffff, 10, 0);
+    rDayStep.addView(rDayMin, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+    EditText rDayEt = new EditText(this);
+    rDayEt.setSingleLine();
+    rDayEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+    rDayEt.setGravity(Gravity.CENTER);
+    rDayEt.setTextSize(14);
+    rDayEt.setTextColor(0xff141d1a);
+    rDayEt.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    rDayEt.setBackground(null);
+    rDayEt.setText(String.valueOf(recDayRef[0]));
+    rDayStep.addView(rDayEt, new LinearLayout.LayoutParams(0, -2, 1));
+
+    TextView rDayPls = new TextView(this);
+    rDayPls.setText("+");
+    rDayPls.setTextSize(16);
+    rDayPls.setTextColor(0xff005144);
+    rDayPls.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    rDayPls.setGravity(Gravity.CENTER);
+    style(rDayPls, 0xffffffff, 10, 0);
+    rDayStep.addView(rDayPls, new LinearLayout.LayoutParams(dp(28), dp(28)));
+    LinearLayout.LayoutParams rdsLp = new LinearLayout.LayoutParams(0, -2, 1);
+    rdsLp.setMargins(0, 0, dp(8), 0);
+    rDayRow.addView(rDayStep, rdsLp);
+
+    TextView rEomBtn = new TextView(this);
+    rEomBtn.setText(t("วันสิ้นเดือน", "End of month"));
+    rEomBtn.setTextSize(12);
+    rEomBtn.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+    rEomBtn.setPadding(dp(11), dp(8), dp(11), dp(8));
+    rDayRow.addView(rEomBtn, -2, -2);
+    LinearLayout.LayoutParams rdrLp = new LinearLayout.LayoutParams(-1, -2);
+    rdrLp.setMargins(0, dp(6), 0, dp(8));
+    recFieldsBox.addView(rDayRow, rdrLp);
+
+    LinearLayout rModeSeg = row();
+    rModeSeg.setPadding(dp(4), dp(4), dp(4), dp(4));
+    style(rModeSeg, 0xffeef5f2, 16, 0);
+    TextView rAutoBtn = new TextView(this);
+    rAutoBtn.setText(t("ลงอัตโนมัติ (ต้นเดือน)", "Auto-post (1st)"));
+    rAutoBtn.setTextSize(11.5f);
+    rAutoBtn.setGravity(Gravity.CENTER);
+    rAutoBtn.setPadding(dp(6), dp(7), dp(6), dp(7));
+    rModeSeg.addView(rAutoBtn, new LinearLayout.LayoutParams(0, -2, 1));
+    TextView rConfBtn = new TextView(this);
+    rConfBtn.setText(t("รอยืนยันเมื่อถึงวัน", "Confirm when due"));
+    rConfBtn.setTextSize(11.5f);
+    rConfBtn.setGravity(Gravity.CENTER);
+    rConfBtn.setPadding(dp(6), dp(7), dp(6), dp(7));
+    rModeSeg.addView(rConfBtn, new LinearLayout.LayoutParams(0, -2, 1));
+    recFieldsBox.addView(rModeSeg, -1, -2);
+
+    LinearLayout rInstRow = row();
+    LinearLayout.LayoutParams rirLp = new LinearLayout.LayoutParams(-1, -2);
+    rirLp.setMargins(0, dp(8), 0, 0);
+    LinearLayout rCurCol = new LinearLayout(this);
+    rCurCol.setOrientation(LinearLayout.VERTICAL);
+    EditText rCurInstEt = field(rCurCol, t("งวดนี้ (งวดที่)", "This installment #"), "1");
+    rCurInstEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+    LinearLayout.LayoutParams rccl = new LinearLayout.LayoutParams(0, -2, 1);
+    rccl.setMargins(0, 0, dp(6), 0);
+    rInstRow.addView(rCurCol, rccl);
+
+    LinearLayout rMaxCol = new LinearLayout(this);
+    rMaxCol.setOrientation(LinearLayout.VERTICAL);
+    EditText rMaxInstEt = field(rMaxCol, t("จำนวนงวดทั้งหมด", "Total installments"), "");
+    rMaxInstEt.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+    rMaxInstEt.setHint(t("เว้นว่าง=เรื่อยๆ", "Blank=forever"));
+    LinearLayout.LayoutParams rmcl = new LinearLayout.LayoutParams(0, -2, 1);
+    rmcl.setMargins(dp(6), 0, 0, 0);
+    rInstRow.addView(rMaxCol, rmcl);
+    recFieldsBox.addView(rInstRow, rirLp);
+
+    TextView rNoteTv = new TextView(this);
+    rNoteTv.setTextSize(11.5f);
+    rNoteTv.setTextColor(0xff005144);
+    rNoteTv.setPadding(dp(10), dp(7), dp(10), dp(7));
+    style(rNoteTv, 0xffe6f4ef, 12, 0xffc6e6dc);
+    LinearLayout.LayoutParams rntLp = new LinearLayout.LayoutParams(-1, -2);
+    rntLp.setMargins(0, dp(8), 0, 0);
+    recFieldsBox.addView(rNoteTv, rntLp);
+    recShortcutCard.addView(recFieldsBox, -1, -2);
+
+    Runnable updateRecShortcut =
+        () -> {
+          rDayStep.setAlpha(recEomRef[0] ? 0.45f : 1f);
+          style(rEomBtn, recEomRef[0] ? 0xff006b5b : 0xfff4f8f6, 12, recEomRef[0] ? 0 : 0xffd9e5e0);
+          rEomBtn.setTextColor(recEomRef[0] ? 0xffffffff : 0xff141d1a);
+          style(rAutoBtn, recAutoRef[0] ? 0xff006b5b : 0x00000000, 12, 0);
+          rAutoBtn.setTextColor(recAutoRef[0] ? 0xffffffff : 0xff46534e);
+          rAutoBtn.setTypeface(Typeface.DEFAULT, recAutoRef[0] ? Typeface.BOLD : Typeface.NORMAL);
+          style(rConfBtn, !recAutoRef[0] ? 0xff006b5b : 0x00000000, 12, 0);
+          rConfBtn.setTextColor(!recAutoRef[0] ? 0xffffffff : 0xff46534e);
+          rConfBtn.setTypeface(Typeface.DEFAULT, !recAutoRef[0] ? Typeface.BOLD : Typeface.NORMAL);
+
+          LocalDate thisDay = LocalDate.now();
+          try {
+            thisDay = LocalDate.parse(dateIso[0]);
+          } catch (Exception ignored) {
+          }
+          LocalDate nextMonthDate =
+              Recurring.scheduledDate(YearMonth.from(thisDay).plusMonths(1), recDayRef[0], recEomRef[0]);
+          String modeTxt =
+              recAutoRef[0] ? t("ลงอัตโนมัติ ", "Auto-posts ") : t("รอยืนยัน ", "Confirm on ");
+          int curI = 1, maxI = 0;
+          try {
+            curI = Math.max(1, Integer.parseInt(str(rCurInstEt)));
+          } catch (Exception ignored) {
+          }
+          try {
+            if (!str(rMaxInstEt).isEmpty()) maxI = Math.max(0, Integer.parseInt(str(rMaxInstEt)));
+          } catch (Exception ignored) {
+          }
+          if (maxI > 0) {
+            if (curI >= maxI) {
+              rNoteTv.setText(
+                  t(
+                      "✓ งวดนี้ (" + curI + "/" + maxI + ") ลงวันที่ " + shortThaiDate(thisDay) + "\n• เป็นงวดสุดท้าย ไม่สร้างรอบถัดไป",
+                      "✓ This (" + curI + "/" + maxI + ") on " + shortThaiDate(thisDay) + "\n• Final installment, won't repeat"));
+            } else {
+              rNoteTv.setText(
+                  t(
+                      "✓ งวดนี้ (" + curI + "/" + maxI + ") ลงวันที่ " + shortThaiDate(thisDay)
+                          + "\n• งวดถัดไป (" + (curI + 1) + "/" + maxI + ") " + modeTxt + shortThaiDate(nextMonthDate),
+                      "✓ This (" + curI + "/" + maxI + ") on " + shortThaiDate(thisDay)
+                          + "\n• Next (" + (curI + 1) + "/" + maxI + ") " + modeTxt + shortThaiDate(nextMonthDate)));
+            }
+          } else {
+            rNoteTv.setText(
+                t(
+                    "✓ งวดนี้ลงวันที่ " + shortThaiDate(thisDay)
+                        + "\n• รอบถัดไป " + modeTxt + shortThaiDate(nextMonthDate) + " (ทำซ้ำเรื่อยๆ)",
+                    "✓ This entry on " + shortThaiDate(thisDay)
+                        + "\n• Next " + modeTxt + shortThaiDate(nextMonthDate) + " (repeats monthly)"));
+          }
+        };
+
+    recEnableCb.setOnCheckedChangeListener(
+        (b, checked) -> {
+          recFieldsBox.setVisibility(checked ? View.VISIBLE : View.GONE);
+          if (checked) updateRecShortcut.run();
+        });
+    rDayMin.setOnClickListener(
+        v -> {
+          recEomRef[0] = false;
+          recDayRef[0] = Recurring.clampDay(recDayRef[0] - 1);
+          rDayEt.setText(String.valueOf(recDayRef[0]));
+          updateRecShortcut.run();
+        });
+    rDayPls.setOnClickListener(
+        v -> {
+          recEomRef[0] = false;
+          recDayRef[0] = Recurring.clampDay(recDayRef[0] + 1);
+          rDayEt.setText(String.valueOf(recDayRef[0]));
+          updateRecShortcut.run();
+        });
+    rEomBtn.setOnClickListener(
+        v -> {
+          recEomRef[0] = !recEomRef[0];
+          updateRecShortcut.run();
+        });
+    rAutoBtn.setOnClickListener(
+        v -> {
+          recAutoRef[0] = true;
+          updateRecShortcut.run();
+        });
+    rConfBtn.setOnClickListener(
+        v -> {
+          recAutoRef[0] = false;
+          updateRecShortcut.run();
+        });
+    android.text.TextWatcher recShortcutWatch =
+        new android.text.TextWatcher() {
+          public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
+          public void onTextChanged(CharSequence s, int st, int b, int c) {}
+          public void afterTextChanged(android.text.Editable s) {
+            try {
+              int d = Integer.parseInt(str(rDayEt));
+              if (d >= 1 && d <= 31) {
+                recDayRef[0] = d;
+                recEomRef[0] = false;
+              }
+            } catch (Exception ignored) {
+            }
+            if (recEnableCb.isChecked()) updateRecShortcut.run();
+          }
+        };
+    rDayEt.addTextChangedListener(recShortcutWatch);
+    rCurInstEt.addTextChangedListener(recShortcutWatch);
+    rMaxInstEt.addTextChangedListener(recShortcutWatch);
+    dateDisplay.addTextChangedListener(recShortcutWatch);
+
     // === Sticky Bottom Action Bar ===
     LinearLayout bottomBar = row();
     bottomBar.setBackgroundColor(0xffffffff);
@@ -5471,6 +6910,7 @@ public class Main extends Activity {
           boolean showCats = typeIdx[0] == 0 || typeIdx[0] == 3;
           catHdr.setVisibility(showCats ? View.VISIBLE : View.GONE);
           catChips.setVisibility(showCats ? View.VISIBLE : View.GONE);
+          recShortcutCard.setVisibility((!existing && showCats) ? View.VISIBLE : View.GONE);
 
           payerChips.removeAllViews();
           for (String id : ids) {
@@ -5701,37 +7141,87 @@ public class Main extends Activity {
             String methodVal = selfTransfer ? "โอนเงิน" : selectedMethod[0];
             String savedType =
                 isInc ? "income" : (selfTransfer ? "transfer" : (repay ? "settlement" : "expense"));
+            String savedBank = "เงินสด".equals(methodVal) ? "" : banks[bank.getSelectedItemPosition()];
+            String savedCat = (repay || selfTransfer) ? "" : selectedCat[0];
+            String savedAmt = java.math.BigDecimal.valueOf(cents(str(amount)), 2).toPlainString();
+            String savedDesc = str(title);
+            String saveId = id;
+            Recurring.Rule createdRule = null;
+            if (!existing && recEnableCb.isChecked() && (typeIdx[0] == 0 || typeIdx[0] == 3)) {
+              int curI = 1, maxI = 0;
+              try {
+                curI = Math.max(1, Integer.parseInt(str(rCurInstEt)));
+              } catch (Exception ignored) {
+              }
+              try {
+                if (!str(rMaxInstEt).isEmpty()) maxI = Math.max(0, Integer.parseInt(str(rMaxInstEt)));
+              } catch (Exception ignored) {
+              }
+              int chosenDay = recDayRef[0];
+              try {
+                chosenDay = Recurring.clampDay(Integer.parseInt(str(rDayEt)));
+              } catch (Exception ignored) {
+              }
+              if (maxI > 0) savedDesc = Recurring.formattedDescription(str(title), curI, maxI);
+              String newRuleId = Recurring.newRuleId();
+              YearMonth entryYm = YearMonth.from(day);
+              saveId = Recurring.recordId(newRuleId, entryYm);
+              if (maxI == 0 || curI < maxI) {
+                createdRule = new Recurring.Rule();
+                createdRule.id = newRuleId;
+                createdRule.type = savedType;
+                createdRule.description = str(title);
+                createdRule.amount = savedAmt;
+                createdRule.category = savedCat;
+                createdRule.paidBy = paid;
+                createdRule.split = split;
+                createdRule.paymentMethod = methodVal;
+                createdRule.bank = savedBank;
+                createdRule.note = str(note);
+                createdRule.dayOfMonth = chosenDay;
+                createdRule.endOfMonth = recEomRef[0];
+                createdRule.autoPost = recAutoRef[0];
+                createdRule.totalInstallments = maxI;
+                createdRule.nextInstallment = maxI > 0 ? curI + 1 : 1;
+                createdRule.startMonth = entryYm.toString();
+                createdRule.lastPostedMonth = entryYm.toString();
+                createdRule.enabled = true;
+              }
+            }
             JSONObject j =
                 new JSONObject()
-                    .put("id", id)
+                    .put("id", saveId)
                     .put("date", day.toString())
-                    .put("description", str(title))
-                    .put(
-                        "amount",
-                        java.math.BigDecimal.valueOf(cents(str(amount)), 2).toPlainString())
+                    .put("description", savedDesc)
+                    .put("amount", savedAmt)
                     .put("paid_by", paid)
                     .put("split", split)
                     .put("type", savedType)
-                    .put("category", (repay || selfTransfer) ? "" : selectedCat[0])
+                    .put("category", savedCat)
                     .put("note", str(note))
                     .put("payment_method", methodVal)
-                    .put(
-                        "bank",
-                        "เงินสด".equals(methodVal) ? "" : banks[bank.getSelectedItemPosition()])
+                    .put("bank", savedBank)
                     .put("source", origin)
                     .put("status", cancel.isChecked() ? "void" : "active")
                     .put("version", r.optString("version"))
                     .put("change", UUID.randomUUID().toString());
-            SharedPreferences.Editor e = dst.edit().putString("out-" + id, j.toString());
-            if (slip) e.putString("receipt-" + id, r.optString("photo"));
+            SharedPreferences.Editor e = dst.edit().putString("out-" + saveId, j.toString());
+            if (slip) e.putString("receipt-" + saveId, r.optString("photo"));
             String destKey = destinationKey(str(destination));
-            e.putString("dest:" + id, str(destination));
+            e.putString("dest:" + saveId, str(destination));
             if (!destKey.isEmpty() && !cancel.isChecked() && !repay && !selfTransfer && !isInc) {
               String category = j.getString("category");
               if (category.isEmpty()) e.remove("defaultCat:" + destKey);
               else e.putString("defaultCat:" + destKey, category);
             }
             if (!e.commit()) throw new IOException();
+            if (createdRule != null) {
+              List<Recurring.Rule> rList = loadRecurringRules(dst);
+              rList.add(createdRule);
+              saveRecurringRules(dst, rList);
+            } else if (existing && Recurring.isRecurringRecordId(saveId)) {
+              markRecurringConfirmedByRecordId(dst, saveId);
+            }
             if (slip && !slips.edit().putString(r.optString("photo"), "").commit())
               throw new IOException();
             if (!targetGroupId[0].equals(Groups.activeId(this))) {
@@ -5744,7 +7234,10 @@ public class Main extends Activity {
             render();
             if (onSaved != null) onSaved.run();
             sync();
-            toast(t("บันทึกแล้ว", "Saved"));
+            toast(
+                createdRule != null
+                    ? t("บันทึกและตั้งเป็นรายการประจำแล้ว", "Saved & scheduled monthly")
+                    : t("บันทึกแล้ว", "Saved"));
           } catch (Exception ex) {
             toast(
                 t(
