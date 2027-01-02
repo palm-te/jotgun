@@ -17,7 +17,7 @@ Project context and guardrails for AI agents working on `palm-te/jotgun` (from D
 - `app/src/main/res/values/strings.xml` & `values-en/strings.xml` — Localized launcher app name (`จดกัน` / `JotGun`).
 - `backend/Code.gs` — Standalone Google Apps Script Web App API for group sheets, invites, member renames, and shared categories.
 - `HarnGun-Sample-v3.1.xlsx` — Google Sheets template (`Transactions`, `Calc`, `Summary`, `Members`).
-- `signing/` — Encrypted backup of the Android signing keystore (`debug.keystore.gpg`) and recovery guide (`signing/README.md`).
+- `signing/` — Signing setup guide (`signing/README.md`).
 - `.github/workflows/android.yml` — GitHub Actions CI & automated tag-release workflow.
 
 ## Critical Guardrails
@@ -43,7 +43,7 @@ Project context and guardrails for AI agents working on `palm-te/jotgun` (from D
 
 ## Tests & CI/CD (GitHub-First Workflow)
 
-- **Automated CI (`.github/workflows/android.yml`):** Every push or PR to `main` runs `node tests/sheet.cjs`, `python3 tests/verify_template.py`, `RulesTest`, decrypts `signing/debug.keystore.gpg` using Actions secret `SIGNING_RECOVERY_PASSWORD`, runs `./gradlew assembleDebug lintDebug`, verifies the SHA-256 certificate with `apksigner`, and uploads the signed APK artifact.
+- **Automated CI (`.github/workflows/android.yml`):** Every push or PR to `main` runs `node tests/sheet.cjs`, `python3 tests/verify_template.py`, `RulesTest`, uses `SIGNING_KEYSTORE_GPG_BASE64` and `SIGNING_RECOVERY_PASSWORD` for trusted builds (both required for releases, PRs use a temporary key), runs `./gradlew assembleDebug lintDebug`, verifies the SHA-256 certificate with `apksigner`, and uploads the signed APK artifact.
 - **Cutting a new release (e.g. `0.3.8`):**
   1. Increment `versionCode` and `versionName` in `app/build.gradle`.
   2. Update `README.md` with release notes.

@@ -9,3 +9,6 @@ local.properties
 *.keystore
 *.jks
 JotGun-recovery-password.txt
+
+# Keep encrypted backups out of public source archives
+*.keystore.gpg

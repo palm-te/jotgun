@@ -50,17 +50,26 @@ jobs:
           java -cp /tmp/hgtest th.co.harngun.RulesTest
 
       - name: Decrypt signing keystore
+        if: github.event_name != 'pull_request'
         env:
           SIGNING_RECOVERY_PASSWORD: ${{ secrets.SIGNING_RECOVERY_PASSWORD }}
+          SIGNING_KEYSTORE_GPG_BASE64: ${{ secrets.SIGNING_KEYSTORE_GPG_BASE64 }}
         run: |
-          if [ -n "$SIGNING_RECOVERY_PASSWORD" ]; then
-            umask 077
-            mkdir -p "$HOME/.jotgun-android"
-            printf '%s' "$SIGNING_RECOVERY_PASSWORD" | gpg --batch --yes \
-              --passphrase-fd 0 --pinentry-mode loopback \
-              --output "$HOME/.jotgun-android/debug.keystore" \
-              --decrypt signing/debug.keystore.gpg
+          set -euo pipefail
+          if [[ -z "$SIGNING_RECOVERY_PASSWORD" || -z "$SIGNING_KEYSTORE_GPG_BASE64" ]]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              echo "::error::Signing secrets required for a release"
+              exit 1
+            fi
+            echo "::warning::Using a temporary debug key for this test build"
+            exit 0
           fi
+          umask 077
+          mkdir -p "$HOME/.jotgun-android"
+          printf '%s' "$SIGNING_KEYSTORE_GPG_BASE64" | base64 --decode |
+            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 \
+              --output "$HOME/.jotgun-android/debug.keystore" \
+              --decrypt 3<<<"$SIGNING_RECOVERY_PASSWORD"
 
       - name: Build debug APK and run lint
         run: |

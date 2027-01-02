@@ -1,21 +1,11 @@
-# สำรองกุญแจลงนาม JotGun
+# Android signing
 
-ไฟล์ `debug.keystore.gpg` เป็นสำเนาที่เข้ารหัสด้วย GnuPG ตรวจสอบใบรับรองกับ APK รุ่น 0.3.6 แล้ว เก็บรหัสกู้คืนในตัวจัดการรหัสผ่านแยกจาก GitHub ห้ามนำรหัสกู้คืนหรือไฟล์ที่ถอดรหัสแล้วเข้า Git
+Keep the encrypted signing backup in private storage and the recovery password in a separate password manager. Do not commit either file here.
 
-## กู้คืนบนเครื่องที่เชื่อถือได้
-
-เปิด Terminal ในโฟลเดอร์นี้บน macOS หรือ Linux ที่ติดตั้ง GnuPG และ JDK แล้ว รันคำสั่งต่อไปนี้และกรอกรหัสกู้คืนเมื่อ GnuPG ถาม
+For trusted builds, configure two repository secrets in GitHub Settings → Secrets and variables → Actions. Set `SIGNING_RECOVERY_PASSWORD` to the GPG recovery password. From the root of the private backup repository, run the following command to upload the encrypted file as `SIGNING_KEYSTORE_GPG_BASE64`.
 
 ```sh
-umask 077
-mkdir -p "$HOME/.jotgun-android"
-gpg --output "$HOME/.jotgun-android/debug.keystore" --decrypt debug.keystore.gpg
+base64 < signing/debug.keystore.gpg | tr -d '\n' | gh secret set SIGNING_KEYSTORE_GPG_BASE64 --repo palm-te/jotgun
 ```
 
-หากมีไฟล์เดิมอยู่แล้ว ให้สำรองก่อนเขียนทับ จากโฟลเดอร์หลักของโปรเจกต์ สร้าง APK โดยกำหนดตำแหน่งกุญแจสำหรับการ build นี้
-
-```sh
-ANDROID_USER_HOME="$HOME/.jotgun-android" ./gradlew assembleDebug
-```
-
-ก่อนแจก APK ใช้ `apksigner verify --print-certs` กับ APK เดิมและ APK ใหม่ ตรวจว่า SHA-256 ของใบรับรองตรงกัน
+Pull requests use a temporary debug key. Tag releases require both secrets and a matching signing certificate. Check the certificate fingerprint in the workflow before distributing an update.
