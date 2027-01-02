@@ -130,6 +130,104 @@ public class Main extends Activity {
     }
   }
 
+  static final class SwipeLinearLayout extends LinearLayout {
+    final int touchSlop;
+    final float maxShift, triggerDist;
+    final java.util.function.IntPredicate onSwipe;
+    final Runnable onTap;
+    float startRawX, startRawY;
+    boolean locked;
+
+    SwipeLinearLayout(Context c, java.util.function.IntPredicate onSwipe, Runnable onTap) {
+      super(c);
+      setOrientation(HORIZONTAL);
+      setGravity(Gravity.CENTER_VERTICAL);
+      float d = c.getResources().getDisplayMetrics().density;
+      this.touchSlop = ViewConfiguration.get(c).getScaledTouchSlop();
+      this.maxShift = 48 * d;
+      this.triggerDist = 40 * d;
+      this.onSwipe = onSwipe;
+      this.onTap = onTap;
+    }
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent ev) {
+      int act = ev.getActionMasked();
+      if (act == MotionEvent.ACTION_DOWN) {
+        startRawX = ev.getRawX();
+        startRawY = ev.getRawY();
+        locked = false;
+        return false;
+      } else if (act == MotionEvent.ACTION_MOVE) {
+        float dx = ev.getRawX() - startRawX;
+        float dy = ev.getRawY() - startRawY;
+        if (Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.15f) {
+          locked = true;
+          if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+          return true;
+        }
+        return false;
+      } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+        locked = false;
+        return false;
+      }
+      return false;
+    }
+
+    @Override
+    public boolean performClick() {
+      super.performClick();
+      return true;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent ev) {
+      int act = ev.getActionMasked();
+      if (act == MotionEvent.ACTION_DOWN) {
+        startRawX = ev.getRawX();
+        startRawY = ev.getRawY();
+        locked = false;
+        return true;
+      } else if (act == MotionEvent.ACTION_MOVE) {
+        float dx = ev.getRawX() - startRawX;
+        float dy = ev.getRawY() - startRawY;
+        if (!locked && Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.15f) {
+          locked = true;
+          if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        }
+        if (locked) {
+          setTranslationX(Math.max(-maxShift, Math.min(maxShift, dx * 0.35f)));
+          return true;
+        }
+        return true;
+      } else if (act == MotionEvent.ACTION_UP) {
+        float dx = ev.getRawX() - startRawX;
+        float dy = ev.getRawY() - startRawY;
+        if (locked) {
+          locked = false;
+          boolean changed = false;
+          if (Math.abs(dx) > triggerDist) {
+            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+            if (onSwipe != null) changed = onSwipe.test(dx > 0 ? -1 : 1);
+          }
+          if (!changed) animate().translationX(0f).setDuration(140).start();
+          return true;
+        }
+        if (getTranslationX() != 0f) animate().translationX(0f).setDuration(140).start();
+        if (Math.abs(dx) <= touchSlop && Math.abs(dy) <= touchSlop) {
+          performClick();
+          if (onTap != null) onTap.run();
+        }
+        return true;
+      } else if (act == MotionEvent.ACTION_CANCEL) {
+        locked = false;
+        animate().translationX(0f).setDuration(120).start();
+        return true;
+      }
+      return super.onTouchEvent(ev);
+    }
+  }
+
   String[] names() {
     return names(p);
   }
@@ -2739,7 +2837,7 @@ public class Main extends Activity {
         String finalOldestYm = oldestYm;
         boolean canPrevMonth = MONTH_ALL.equals(curM) || curM.compareTo(finalOldestYm) > 0;
         boolean canNextMonth = !MONTH_ALL.equals(curM) && curM.compareTo(nowYm) < 0;
-        java.util.function.IntConsumer stepOverviewMonth =
+        java.util.function.IntPredicate stepOverviewMonth =
             delta -> {
               if (delta < 0) {
                 if (MONTH_ALL.equals(curM)) {
@@ -2747,30 +2845,33 @@ public class Main extends Activity {
                 } else {
                   if (curM.compareTo(finalOldestYm) <= 0) {
                     toast(t("ถึงเดือนเก่าสุดที่มีข้อมูลแล้ว", "Reached earliest month with data"));
-                    return;
+                    return false;
                   }
                   try {
                     selectedMonth = YearMonth.parse(curM).minusMonths(1).toString();
                   } catch (Exception ignored) {
-                    return;
+                    return false;
                   }
                 }
                 monthSwipeAnimDir = -1;
                 render();
+                return true;
               } else if (delta > 0) {
                 if (MONTH_ALL.equals(curM) || curM.compareTo(nowYm) >= 0) {
                   toast(t("อยู่เดือนปัจจุบันแล้ว", "Already at current month"));
-                  return;
+                  return false;
                 }
                 try {
                   String nxt = YearMonth.parse(curM).plusMonths(1).toString();
                   selectedMonth = nxt.compareTo(nowYm) > 0 ? nowYm : nxt;
                 } catch (Exception ignored) {
-                  return;
+                  return false;
                 }
                 monthSwipeAnimDir = 1;
                 render();
+                return true;
               }
+              return false;
             };
 
         LinearLayout monthPill = row();
@@ -2787,7 +2888,7 @@ public class Main extends Activity {
         prevArrow.setOnClickListener(
             v -> {
               v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-              stepOverviewMonth.accept(-1);
+              stepOverviewMonth.test(-1);
             });
         monthPill.addView(prevArrow, -2, -2);
 
@@ -2818,7 +2919,7 @@ public class Main extends Activity {
         nextArrow.setOnClickListener(
             v -> {
               v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-              stepOverviewMonth.accept(1);
+              stepOverviewMonth.test(1);
             });
         monthPill.addView(nextArrow, -2, -2);
         heroTop.addView(monthPill, -2, -2);
@@ -2923,58 +3024,13 @@ public class Main extends Activity {
         }
 
         // Compact Side-by-Side Body: Rounded Botanical Donut (Left) + Top Category List (Right)
-        LinearLayout chartRow = row();
-        chartRow.setGravity(Gravity.CENTER_VERTICAL);
+        SwipeLinearLayout chartRow =
+            new SwipeLinearLayout(
+                this,
+                stepOverviewMonth,
+                () -> openExpenseAnalytics(rows, activeScope, 0));
         LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(-1, -2);
         crLp.setMargins(0, dp(10), 0, dp(4));
-
-        int touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
-        float[] swipeStart = {0f, 0f};
-        boolean[] swipeLocked = {false};
-        chartRow.setOnTouchListener(
-            (v, ev) -> {
-              int act = ev.getActionMasked();
-              if (act == MotionEvent.ACTION_DOWN) {
-                swipeStart[0] = ev.getX();
-                swipeStart[1] = ev.getY();
-                swipeLocked[0] = false;
-                return true;
-              } else if (act == MotionEvent.ACTION_MOVE) {
-                float dx = ev.getX() - swipeStart[0];
-                float dy = ev.getY() - swipeStart[1];
-                if (!swipeLocked[0] && Math.abs(dx) > touchSlop && Math.abs(dx) > Math.abs(dy) * 1.2f) {
-                  swipeLocked[0] = true;
-                  if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
-                }
-                if (swipeLocked[0]) {
-                  v.setTranslationX(Math.max(-dp(48), Math.min(dp(48), dx * 0.35f)));
-                  return true;
-                }
-                return false;
-              } else if (act == MotionEvent.ACTION_UP) {
-                float dx = ev.getX() - swipeStart[0];
-                float dy = ev.getY() - swipeStart[1];
-                if (swipeLocked[0]) {
-                  if (Math.abs(dx) > dp(42) && Math.abs(dx) > Math.abs(dy) * 1.2f) {
-                    v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-                    stepOverviewMonth.accept(dx > 0 ? -1 : 1);
-                  } else {
-                    v.animate().translationX(0f).setDuration(140).start();
-                  }
-                  return true;
-                }
-                if (Math.abs(dx) <= touchSlop && Math.abs(dy) <= touchSlop) {
-                  openExpenseAnalytics(rows, activeScope, 0);
-                  return true;
-                }
-                return false;
-              } else if (act == MotionEvent.ACTION_CANCEL) {
-                v.animate().translationX(0f).setDuration(120).start();
-                swipeLocked[0] = false;
-                return false;
-              }
-              return false;
-            });
 
         String compactCenterAmt =
             (scopeExpTotal % 100 == 0 || scopeExpTotal >= 100000)
