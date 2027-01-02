@@ -153,12 +153,79 @@ public class Rules {
               + "|ref(?:erence)?\\s*(?:no|id|code|\\.|#|:))");
 
   private static final Pattern TRANSFER_WORD =
-      Pattern.compile("(?is)(โอนเงิน|ชำระเงิน|จ่ายบิล|ชำระบิล|transfer|payment|paid|receipt|successful)");
+      Pattern.compile(
+          "(?is)(โอนเงิน|ชำระเงิน|จ่ายบิล|ชำระบิล|transfer|payment|paid|receipt|successful)");
 
   private static final Pattern SLIP_MASKED_ACCOUNT =
-      Pattern.compile("(?i)(?:x{2,}[-\\s]?x[-\\s]?x?\\d|x{3,}[-\\s]?\\d{2,}|\\*{3,}[-\\s]?\\d{2,})");
+      Pattern.compile(
+          "(?i)(?:x{2,}[-\\s]?x[-\\s]?x?\\d|x{3,}[-\\s]?\\d{2,}|\\*{3,}[-\\s]?\\d{2,})");
 
   private static final Pattern TIME_STAMP = Pattern.compile("(?<!\\d)\\d{1,2}:\\d{2}(?!\\d)");
+
+  static String reference(String text) {
+    Matcher m =
+        Pattern.compile(
+                "(?i)(?:reference\\s*(?:no\\.?|number)|transaction\\s*id|รหัสอ้างอิง|เลขที่รายการ|เลขที่อ้างอิง)[:"
+                    + " .#-]*([a-z0-9-]{8,64})")
+            .matcher(text);
+    return m.find() ? m.group(1).toUpperCase(Locale.ROOT) : "";
+  }
+
+  static String timeOf(String text) {
+    Matcher m =
+        Pattern.compile("(?i)(?<!\\d)([01]?\\d|2[0-3]):([0-5]\\d)(?::[0-5]\\d)?(?!\\d)\\s*(AM|PM)?")
+            .matcher(text);
+    if (!m.find()) return "";
+    int h = Integer.parseInt(m.group(1));
+    if (m.group(3) != null) h = h % 12 + ("PM".equalsIgnoreCase(m.group(3)) ? 12 : 0);
+    return String.format(Locale.US, "%02d:%s", h, m.group(2));
+  }
+
+  private static String fingerprint(String value) {
+    if (value.isEmpty()) return "0";
+    try {
+      byte[] digest =
+          java.security.MessageDigest.getInstance("SHA-256")
+              .digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      StringBuilder hex = new StringBuilder();
+      for (int i = 0; i < 10; i++)
+        hex.append(Integer.toHexString((digest[i] & 255) + 256).substring(1));
+      return hex.toString();
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  // The three tokens fit in the existing 100-character Sheet id. No raw reference is shared.
+  static String slipId(
+      String photo,
+      String bank,
+      String reference,
+      String day,
+      String time,
+      String amount,
+      String destination) {
+    String ref = reference.trim().toUpperCase(Locale.ROOT);
+    String dest = destinationKey(destination);
+    String detail =
+        time.isEmpty() || dest.isEmpty() || bank.isEmpty()
+            ? ""
+            : bank + "|" + day + "|" + time + "|" + amount + "|" + dest;
+    return "sl_"
+        + fingerprint(photo)
+        + "_"
+        + fingerprint(ref.length() < 8 ? "" : bank + "|" + ref)
+        + "_"
+        + fingerprint(detail);
+  }
+
+  static boolean sameSlip(String a, String b) {
+    if (!a.startsWith("sl_") || !b.startsWith("sl_")) return false;
+    String[] x = a.split("_"), y = b.split("_");
+    if (x.length < 4 || y.length < 4) return false;
+    for (int i = 1; i <= 3; i++) if (!x[i].equals("0") && x[i].equals(y[i])) return true;
+    return false;
+  }
 
   static boolean candidate(boolean trustedFolder, String amt, String bank, String text) {
     if (trustedFolder) return true;
@@ -245,11 +312,15 @@ public class Rules {
 
   private static final Pattern BANK_ONLY =
       Pattern.compile(
-          "(?i)^\\s*(?:ธนาคาร)?\\s*(?:กสิกร(?:ไทย)?|kasikorn(?:bank)?|kbank|k\\s*plus|ไทยพาณิชย์|siam commercial(?:\\s+bank)?|scb(?:\\s+easy)?|กรุงไทย|krungthai|krung\\s+thai|ktb|กรุงเทพ|bangkok\\s+bank|bbl|กรุงศรี(?:อยุธยา)?|krungsri|bay|ทหารไทยธนชาต|ทีทีบี|t[ ]*t[ ]*b|ออมสิน|gsb|my[ ]*mo|government\\s+savings\\s+bank|ธ[. ]*ก[. ]*[สศ]\\.?|baac|ยูโอบี|uob|ซีไอเอ็มบี|cimb(?:\\s+thai)?|เกียรตินาคิน(?:ภัทร)?|kiatnakin(?:\\s+phatra)?|kkp|พร้อมเพย์|prompt\\s*pay|e-?wallet|กระเป๋าเงินอิเล็กทรอนิกส์)\\s*$");
+          "(?i)^\\s*(?:ธนาคาร)?\\s*(?:กสิกร(?:ไทย)?|kasikorn(?:bank)?|kbank|k\\s*plus|ไทยพาณิชย์|siam"
+              + " commercial(?:\\s+bank)?|scb(?:\\s+easy)?|กรุงไทย|krungthai|krung\\s+thai|ktb|กรุงเทพ|bangkok\\s+bank|bbl|กรุงศรี(?:อยุธยา)?|krungsri|bay|ทหารไทยธนชาต|ทีทีบี|t["
+              + " ]*t[ ]*b|ออมสิน|gsb|my[ ]*mo|government\\s+savings\\s+bank|ธ[. ]*ก[."
+              + " ]*[สศ]\\.?|baac|ยูโอบี|uob|ซีไอเอ็มบี|cimb(?:\\s+thai)?|เกียรตินาคิน(?:ภัทร)?|kiatnakin(?:\\s+phatra)?|kkp|พร้อมเพย์|prompt\\s*pay|e-?wallet|กระเป๋าเงินอิเล็กทรอนิกส์)\\s*$");
 
   private static final Pattern RECIPIENT_LABEL =
       Pattern.compile(
-          "(?i)^\\s*(?:ผู้รับ(?:เงิน)?|โอนไปยัง|โอนไป|ไปยัง|ถึง|ปลายทาง|บัญชีปลายทาง|เข้าบัญชี|ชำระให้|จ่ายบิล|ร้านค้า|ผู้ให้บริการ|recipient\\b|payee\\b|receiver\\b|merchant\\b|biller\\b|pay\\s+to\\b|to\\b)[ \\t:：-]*(.*)$");
+          "(?i)^\\s*(?:ผู้รับ(?:เงิน)?|โอนไปยัง|โอนไป|ไปยัง|ถึง|ปลายทาง|บัญชีปลายทาง|เข้าบัญชี|ชำระให้|จ่ายบิล|ร้านค้า|ผู้ให้บริการ|recipient\\b|payee\\b|receiver\\b|merchant\\b|biller\\b|pay\\s+to\\b|to\\b)["
+              + " \\t:：-]*(.*)$");
 
   private static final Pattern MERCHANT_ID_LINE =
       Pattern.compile(
@@ -578,15 +649,15 @@ public class Rules {
     ChecksumReport checksum;
   }
 
-  private static final Pattern INTEREST_EXAMPLE_MARKER =
-      Pattern.compile(
-          "(?:ตัวอย่างการคำนวณดอกเบี้ย|ตัวอย่างใบแจ้งยอด|วิธีคำนวณดอกเบี้ย|วิธีการชำระเงินและตัวอย่าง|example\\s+of\\s+interest\\s+calculation|interest\\s+calculation\\s+example|methods\\s+of\\s+payment\\s+and\\s+example|sample\\s+(?:credit\\s+card\\s+)?statement)",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern INTEREST_EXAMPLE_MARKER =
+        Pattern.compile(
+            "(?:ตัวอย่างการคำนวณดอกเบี้ย|ตัวอย่างใบแจ้งยอด|วิธีคำนวณดอกเบี้ย|วิธีการชำระเงินและตัวอย่าง|example\\s+of\\s+interest\\s+calculation|interest\\s+calculation\\s+example|methods\\s+of\\s+payment\\s+and\\s+example|sample\\s+(?:credit\\s+card\\s+)?statement)",
+            Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern TRAILING_SUMMARY_SECTION =
-      Pattern.compile(
-          "(?:^|\\|)\\s*(?:installment\\s+(?:plan\\s+)?summary|unbilled\\s+installment|outstanding\\s+installment|สรุปยอดผ่อนชำระคงเหลือ|รายละเอียดการผ่อนชำระคงเหลือ|รายการผ่อนชำระคงเหลือ)",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern TRAILING_SUMMARY_SECTION =
+        Pattern.compile(
+            "(?:^|\\|)\\s*(?:installment\\s+(?:plan\\s+)?summary|unbilled\\s+installment|outstanding\\s+installment|สรุปยอดผ่อนชำระคงเหลือ|รายละเอียดการผ่อนชำระคงเหลือ|รายการผ่อนชำระคงเหลือ)",
+            Pattern.CASE_INSENSITIVE);
 
   static boolean isInterestExamplePage(String text) {
     if (text == null || text.isEmpty()) return false;
@@ -595,25 +666,25 @@ public class Rules {
     return INTEREST_EXAMPLE_MARKER.matcher(cleaned).find();
   }
 
-  private static final Pattern SUMMARY_NOISE =
-      Pattern.compile(
-          "(?:previous\\s*balance|new\\s*balance|total\\s*(?:balance|due|amount|payment|spending|purchases|charges|credit|for\\s*card)|minimum\\s*(?:payment|due)|credit\\s*limit|available\\s*credit|statement\\s*date|payment\\s*due|reward\\s*points?|point\\s*balance|sub\\s*-?\\s*total|installment\\s*summary|unbilled\\s*installment|outstanding\\s*installment|ยอดยกมา|ยอดเรียกเก็บรอบที่แล้ว|สรุปยอดรอบนี้|ยอดค้างชำระ|ยอดชำระขั้นต่ำ|ยอดรวมทั้งสิ้น|ยอดรวมบัตร|รวมยอดบัตร|ยอดเงินที่ยังไม่ถึงกำหนดชำระ|ยอดเงินเรียกเก็บเดือนนี้|สรุปยอดผ่อนชำระคงเหลือ|รวมยอด|วงเงินบัตร|วงเงินคงเหลือ|คะแนนสะสม|วันสรุปยอด|วันครบกำหนด|^\\s*(?:สินเชื่อผ่อนชำระ|สินเชื่อบุคคล|personal\\s*loan|ค่างวด)\\s*$)",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern SUMMARY_NOISE =
+        Pattern.compile(
+            "(?:previous\\s*balance|new\\s*balance|total\\s*(?:balance|due|amount|payment|spending|purchases|charges|credit|for\\s*card)|minimum\\s*(?:payment|due)|credit\\s*limit|available\\s*credit|statement\\s*date|payment\\s*due|reward\\s*points?|point\\s*balance|sub\\s*-?\\s*total|installment\\s*summary|unbilled\\s*installment|outstanding\\s*installment|ยอดยกมา|ยอดเรียกเก็บรอบที่แล้ว|สรุปยอดรอบนี้|ยอดค้างชำระ|ยอดชำระขั้นต่ำ|ยอดรวมทั้งสิ้น|ยอดรวมบัตร|รวมยอดบัตร|ยอดเงินที่ยังไม่ถึงกำหนดชำระ|ยอดเงินเรียกเก็บเดือนนี้|สรุปยอดผ่อนชำระคงเหลือ|รวมยอด|วงเงินบัตร|วงเงินคงเหลือ|คะแนนสะสม|วันสรุปยอด|วันครบกำหนด|^\\s*(?:สินเชื่อผ่อนชำระ|สินเชื่อบุคคล|personal\\s*loan|ค่างวด)\\s*$)",
+            Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern PAYMENT_LINE =
-      Pattern.compile(
-          "(?:^payment\\b|payment\\s*received|payment\\s*-\\s*(?:thank|ktb|kbank|ttb|scb|cardx|bbl|bay|krungsri|uob|promptpay|internet|mobile|online|app|bank|counter)|direct\\s*debit|auto\\s*pay(?:ment)?|kplus\\s*payment|k-?bank\\s*payment|ktc\\s*payment|scb\\s*payment|cardx\\s*payment|uob\\s*payment|bbl\\s*payment|bill\\s*payment\\s*received|online\\s*payment\\s*thank|ชำระ(?:เงิน|ค่าบัตร|ยอด)|หักบัญชีอัตโนมัติ|รับชำระ)",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern PAYMENT_LINE =
+        Pattern.compile(
+            "(?:^payment\\b|payment\\s*received|payment\\s*-\\s*(?:thank|ktb|kbank|ttb|scb|cardx|bbl|bay|krungsri|uob|promptpay|internet|mobile|online|app|bank|counter)|direct\\s*debit|auto\\s*pay(?:ment)?|kplus\\s*payment|k-?bank\\s*payment|ktc\\s*payment|scb\\s*payment|cardx\\s*payment|uob\\s*payment|bbl\\s*payment|bill\\s*payment\\s*received|online\\s*payment\\s*thank|ชำระ(?:เงิน|ค่าบัตร|ยอด)|หักบัญชีอัตโนมัติ|รับชำระ)",
+            Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern CONVERT_REVERSAL =
-      Pattern.compile(
-          "(?:smart\\s*pay|so\\s*goood|flexi|u\\s*plan|deejung|be\\s*smart|uob\\s*ipp|installment\\s*plan|ipp\\s*convert|transfer\\s*to\\s*ipp|convert(?:ed)?\\s*to\\s*(?:ipp|inst)|reversal|cancel\\s*plan|ดีจังแบ่งจ่าย|แบ่งจ่าย|ผ่อนชำระ\\s*0%)",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern CONVERT_REVERSAL =
+        Pattern.compile(
+            "(?:smart\\s*pay|so\\s*goood|flexi|u\\s*plan|deejung|be\\s*smart|uob\\s*ipp|installment\\s*plan|ipp\\s*convert|transfer\\s*to\\s*ipp|convert(?:ed)?\\s*to\\s*(?:ipp|inst)|reversal|cancel\\s*plan|ดีจังแบ่งจ่าย|แบ่งจ่าย|ผ่อนชำระ\\s*0%)",
+            Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern INST_EXPLICIT =
-      Pattern.compile(
-          "(?:ipp|inst(?:allment)?|term|smart\\s*pay|so\\s*goood|flexi|u\\s*plan|deejung|be\\s*smart|pay\\s*plan|ดีจังแบ่งจ่าย|งวด(?:ที่)?)[^\\d]{0,6}0{0,2}(\\d{1,2})\\s*/\\s*0{0,2}(\\d{1,2})",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern INST_EXPLICIT =
+        Pattern.compile(
+            "(?:ipp|inst(?:allment)?|term|smart\\s*pay|so\\s*goood|flexi|u\\s*plan|deejung|be\\s*smart|pay\\s*plan|ดีจังแบ่งจ่าย|งวด(?:ที่)?)[^\\d]{0,6}0{0,2}(\\d{1,2})\\s*/\\s*0{0,2}(\\d{1,2})",
+            Pattern.CASE_INSENSITIVE);
 
   private static final Pattern INST_PAREN =
       Pattern.compile("[(\\[\\s]0{0,2}(\\d{1,2})\\s*/\\s*0{0,2}(\\d{1,2})(?:[)\\]\\s]|$)");
@@ -625,9 +696,9 @@ public class Rules {
   private static final Pattern APPROVAL_DATE =
       Pattern.compile("อนุมัติวันที่\\s*(\\d{1,2})[/-](\\d{1,2})[/-](\\d{2,4})");
 
-  private static final Pattern LOAN_INSTALLMENT_ROW =
-      Pattern.compile(
-          "^(.+?)\\s+(\\d{1,3}(?:,\\d{3})*\\.\\d{2})(?:\\s+\\d{1,3}(?:,\\d{3})*\\.\\d{2}){1,5}\\s+0{0,2}(\\d{1,2})/0{0,2}(\\d{1,2})\\s+(\\d{1,3}(?:,\\d{3})*\\.\\d{2})\\s*$");
+    private static final Pattern LOAN_INSTALLMENT_ROW =
+        Pattern.compile(
+            "^(.+?)\\s+(\\d{1,3}(?:,\\d{3})*\\.\\d{2})(?:\\s+\\d{1,3}(?:,\\d{3})*\\.\\d{2}){1,5}\\s+0{0,2}(\\d{1,2})/0{0,2}(\\d{1,2})\\s+(\\d{1,3}(?:,\\d{3})*\\.\\d{2})\\s*$");
 
   static final class LoanInstallmentRef {
     final String description;
@@ -667,10 +738,10 @@ public class Rules {
           "^(\\d{1,2})\\s+([A-Za-z]{3,9}|[ก-๙.]{2,12})\\s*(\\d{2,4})?(?=\\s)",
           Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern TRAILING_AMT =
-      Pattern.compile(
-          "(?:^|\\s)(?:(CR)\\s*)?(?:(\\()\\s*|([-+\\u2212\\u2013])\\s*)?(\\d{1,3}(?:,\\d{3})*\\.\\d{2}|\\d+\\.\\d{2})(?:\\s*(\\))|\\s*(CR|[-\\u2212\\u2013]))?\\s*$",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern TRAILING_AMT =
+        Pattern.compile(
+            "(?:^|\\s)(?:(CR)\\s*)?(?:(\\()\\s*|([-+\\u2212\\u2013])\\s*)?(\\d{1,3}(?:,\\d{3})*\\.\\d{2}|\\d+\\.\\d{2})(?:\\s*(\\))|\\s*(CR|[-\\u2212\\u2013]))?\\s*$",
+            Pattern.CASE_INSENSITIVE);
 
   static boolean looksNegativeRawAmount(String raw) {
     if (raw == null) return false;
@@ -819,10 +890,10 @@ public class Rules {
     // Strip installment tags, Thai/Eng filler words, trailing country/city codes.
     s = INST_EXPLICIT.matcher(s).replaceAll(" ");
     s = INST_PAREN.matcher(s).replaceAll(" ");
-    s =
-        s.replaceAll(
-            "(?:smart\\s*pay|so\\s*goood|flexi|u\\s*plan|ipp|installment|งวด(?:ที่)?|ผ่อนชำระ|ผ่อน|bangkok|bkk|thailand|\\bth\\b|\\bco\\.?\\s*ltd\\.?|\\bltd\\.?|\\binc\\.?)",
-            " ");
+      s =
+          s.replaceAll(
+              "(?:smart\\s*pay|so\\s*goood|flexi|u\\s*plan|ipp|installment|งวด(?:ที่)?|ผ่อนชำระ|ผ่อน|bangkok|bkk|thailand|\\bth\\b|\\bco\\.?\\s*ltd\\.?|\\bltd\\.?|\\binc\\.?)",
+              " ");
     s = s.replaceAll("[^\\p{L}\\p{N}\\s]", " ");
     return s.replaceAll("\\s+", " ").trim();
   }
@@ -900,8 +971,12 @@ public class Rules {
     if (t.find()) {
       String monToken = t.group(2);
       String yrToken = t.group(3);
-      String probe =
-          t.group(1) + " " + monToken + " " + (yrToken != null ? yrToken : String.valueOf(fallbackYear));
+        String probe =
+            t.group(1)
+                + " "
+                + monToken
+                + " "
+                + (yrToken != null ? yrToken : String.valueOf(fallbackYear));
       String iso = Rules.date(probe);
       if (!iso.isEmpty()) return new String[] {iso, line.substring(t.end()).trim()};
     }
@@ -1038,23 +1113,23 @@ public class Rules {
     return out;
   }
 
-  private static final Pattern PURE_AMT_CELL =
-      Pattern.compile(
-          "^\\s*(?:(CR)\\s*)?(?:(\\()\\s*|([-+\\u2212\\u2013])\\s*)?(\\d{1,3}(?:,\\d{3})*\\.\\d{2}|\\d+\\.\\d{2})(?:\\s*(\\))|\\s*(CR|[-\\u2212\\u2013]))?\\s*$",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern PURE_AMT_CELL =
+        Pattern.compile(
+            "^\\s*(?:(CR)\\s*)?(?:(\\()\\s*|([-+\\u2212\\u2013])\\s*)?(\\d{1,3}(?:,\\d{3})*\\.\\d{2}|\\d+\\.\\d{2})(?:\\s*(\\))|\\s*(CR|[-\\u2212\\u2013]))?\\s*$",
+            Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern PURE_DATE_CELL =
-      Pattern.compile(
-          "^\\s*(?:(\\d{1,2})[/-](\\d{1,2})(?:[/-](\\d{2,4}))?|(\\d{1,2})\\s+([A-Za-z]{3,9}|[ก-๙.]{2,12})(?:\\s*(\\d{2,4}))?)\\s*$",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern PURE_DATE_CELL =
+        Pattern.compile(
+            "^\\s*(?:(\\d{1,2})[/-](\\d{1,2})(?:[/-](\\d{2,4}))?|(\\d{1,2})\\s+([A-Za-z]{3,9}|[ก-๙.]{2,12})(?:\\s*(\\d{2,4}))?)\\s*$",
+            Pattern.CASE_INSENSITIVE);
 
   private static final Pattern PURE_INST_CELL =
       Pattern.compile("^\\s*0{0,2}(\\d{1,2})\\s*/\\s*0{0,2}(\\d{1,2})\\s*$");
 
-  private static final Pattern FX_CELL =
-      Pattern.compile(
-          "^\\s*(?:USD|EUR|GBP|JPY|SGD|HKD|CNY|AUD|KRW|TWD|MYR|CHF|CAD|NZD)\\s+[\\d,]+(?:\\.\\d{1,2})?\\s*$",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern FX_CELL =
+        Pattern.compile(
+            "^\\s*(?:USD|EUR|GBP|JPY|SGD|HKD|CNY|AUD|KRW|TWD|MYR|CHF|CAD|NZD)\\s+[\\d,]+(?:\\.\\d{1,2})?\\s*$",
+            Pattern.CASE_INSENSITIVE);
 
   private static long[] parseAmountCell(String cell) {
     if (cell == null) return null;
@@ -1488,20 +1563,20 @@ public class Rules {
           "(?:previous\\s*balance|ยอดเรียกเก็บรอบที่แล้ว|ยอดยกมา|ยอดค้างชำระรอบก่อน)",
           Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern SUMMARY_PAY_LABEL =
-      Pattern.compile(
-          "(?:payments?\\s*(?:/\\s*credits?)?|total\\s*payments?|ยอดชำระเงิน|ยอดชำระแล้ว|ยอดชำระคืน)",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern SUMMARY_PAY_LABEL =
+        Pattern.compile(
+            "(?:payments?\\s*(?:/\\s*credits?)?|total\\s*payments?|ยอดชำระเงิน|ยอดชำระแล้ว|ยอดชำระคืน)",
+            Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern SUMMARY_NEW_CHARGES_LABEL =
-      Pattern.compile(
-          "(?:(?:total\\s*)?new\\s*charges?|total\\s*(?:spending|purchases)|current\\s*charges?|ยอดใช้จ่ายรอบนี้|ยอดใช้จ่ายใหม่|รายการใช้จ่ายรอบนี้|ยอดซื้อสินค้า(?:และบริการ)?)",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern SUMMARY_NEW_CHARGES_LABEL =
+        Pattern.compile(
+            "(?:(?:total\\s*)?new\\s*charges?|total\\s*(?:spending|purchases)|current\\s*charges?|ยอดใช้จ่ายรอบนี้|ยอดใช้จ่ายใหม่|รายการใช้จ่ายรอบนี้|ยอดซื้อสินค้า(?:และบริการ)?)",
+            Pattern.CASE_INSENSITIVE);
 
-  private static final Pattern SUMMARY_NEW_BAL_LABEL =
-      Pattern.compile(
-          "(?:new\\s*balance|total\\s*amount\\s*due|statement\\s*balance|สรุปยอดรอบนี้|ยอดเรียกเก็บเดือนนี้|ยอดเงินเรียกเก็บเดือนนี้และยอดค้างชำระ|ยอดรวมที่ต้องชำระ|ยอดชำระเต็มจำนวน)",
-          Pattern.CASE_INSENSITIVE);
+    private static final Pattern SUMMARY_NEW_BAL_LABEL =
+        Pattern.compile(
+            "(?:new\\s*balance|total\\s*amount\\s*due|statement\\s*balance|สรุปยอดรอบนี้|ยอดเรียกเก็บเดือนนี้|ยอดเงินเรียกเก็บเดือนนี้และยอดค้างชำระ|ยอดรวมที่ต้องชำระ|ยอดชำระเต็มจำนวน)",
+            Pattern.CASE_INSENSITIVE);
 
   private static final Pattern SUMMARY_FALLBACK_BAL_LABEL =
       Pattern.compile(
@@ -1847,8 +1922,19 @@ public class Rules {
       Item it = rawItems.get(i);
       String mk = merchantKey(it.description);
       if (mk.length() > 18) mk = mk.substring(0, 18);
-      String baseKey =
-          "pdf:" + it.bank + ":" + it.date + ":" + it.cents + ":" + mk + ":" + it.instCur + "/" + it.instTotal;
+        String baseKey =
+            "pdf:"
+                + it.bank
+                + ":"
+                + it.date
+                + ":"
+                + it.cents
+                + ":"
+                + mk
+                + ":"
+                + it.instCur
+                + "/"
+                + it.instTotal;
       int seq = seqMap.getOrDefault(baseKey, 0) + 1;
       seqMap.put(baseKey, seq);
       it.fingerprint = baseKey + "#" + seq;
@@ -1865,7 +1951,8 @@ public class Rules {
       if (it.isPayment || it.isCredit) {
         MatchResult mr =
             new MatchResult(it, STATUS_PAYMENT_OR_CREDIT, ACTION_SKIP, false);
-        mr.reasonTh = it.isPayment ? "รายการชำระบิลบัตรเครดิต (คัดออก)" : "ยอดคืนเงิน / เครดิตเงินคืน";
+          mr.reasonTh =
+              it.isPayment ? "รายการชำระบิลบัตรเครดิต (คัดออก)" : "ยอดคืนเงิน / เครดิตเงินคืน";
         mr.reasonEn = it.isPayment ? "Card bill payment (excluded)" : "Refund / cashback credit";
         summary.results.add(mr);
         continue;

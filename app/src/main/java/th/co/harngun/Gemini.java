@@ -75,6 +75,7 @@ class Gemini {
         "Extract transaction details from this Thai bank payment slip image and return ONLY a JSON object with keys: "
             + "is_slip (boolean: true ONLY if this image is an actual bank transfer slip, e-slip, or payment confirmation receipt; false for chat screenshots, shopping carts, account balance lists, expense tracker screenshots, or unrelated photos), "
             + "amount (string with 2 decimals like \"120.00\" or \"\"), "
+            + "reference (transaction reference number only or empty string), time (24-hour HH:mm or empty string), "
             + "date (Gregorian YYYY-MM-DD converting Buddhist Era years by subtracting 543, or \"\"), "
             + "bank (sender bank, must be one of ["
             + bankList
@@ -673,7 +674,7 @@ class Gemini {
       }
     }
     return new JSONObject()
-        .put("is_slip", raw.optBoolean("is_slip", true))
+        .put("is_slip", raw.optBoolean("is_slip", true)).put("time", Rules.timeOf(raw.optString("time"))).put("reference",Rules.reference("Transaction ID: "+raw.optString("reference")))
         .put("amount", amount)
         .put("date", date)
         .put("bank", bank)

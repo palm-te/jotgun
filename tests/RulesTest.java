@@ -13,6 +13,20 @@ public class RulesTest {
   }
 
   public static void main(String[] args) {
+    eq("16:26", Rules.timeOf("22 Dec 26, 4:26 PM"));
+    eq("00:01",Rules.timeOf("12:01 AM"));
+    eq("", Rules.timeOf("25:76"));
+    eq("ABCD123456",Rules.reference("Transaction ID: abcd123456"));
+    eq("123456789",Rules.reference("รหัสอ้างอิง: 123456789"));
+    eq("",Rules.reference("Merchant ID: 123456789"));
+    String firstSlip=Rules.slipId("photo-a","ttb","ABCD123456","2026-12-22","16:26","195.00","Test Cafe");
+    eq(true,firstSlip.length()<=100 && firstSlip.matches("[a-z0-9_]+"));
+    eq(true,Rules.sameSlip(firstSlip,Rules.slipId("photo-a","SCB","","","","","")));
+    eq(true,Rules.sameSlip(firstSlip,Rules.slipId("photo-b","ttb","abcd123456","","","","")));
+    eq(true,Rules.sameSlip(firstSlip,Rules.slipId("photo-c","ttb","","2026-12-22","16:26","195.00","testcafe")));
+    eq(false,Rules.sameSlip(firstSlip,Rules.slipId("photo-d","ttb","","2026-12-22","16:28","195.00","testcafe")));
+    eq(false,Rules.sameSlip(firstSlip,"manual-id"));
+    eq(false,Rules.sameSlip("sl_abc_0_0","sl_def_0_0"));
     Group opening = new Group(new String[]{"Alice","Bob"});
     eq(false,opening.record(50000L,"Alice","Bob","opening"));
     eq(0L,opening.costs[1]); eq(50000L,opening.net[0]); eq(-50000L,opening.net[1]);

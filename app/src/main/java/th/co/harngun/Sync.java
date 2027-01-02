@@ -560,12 +560,31 @@ class Sync {
   }
 
   static String run(SharedPreferences p) throws Exception {
+    synchronized (p) {
+      p.edit().putBoolean("syncOk", false).apply();
+      try {
+        return syncLedger(p);
+      } finally {
+        if (!p.getBoolean("syncOk", false)) {
+          int failures = Math.min(6, p.getInt("failures", 0) + 1);
+          p.edit()
+              .putInt("failures", failures)
+              .putLong(
+                  "retryAt", System.currentTimeMillis() + Math.min(900000L, 15000L << failures))
+              .apply();
+        }
+      }
+    }
+  }
+
+  static String syncLedger(SharedPreferences p) throws Exception {
+    LedgerRepository repo = new LedgerRepository(p);
     if (p.contains("recoveryJob")) return I18n.t("กดกู้ชีตเพื่อทำต่อ", "Tap Recover to resume");
     String url = p.getString("url", ""),
         token = secret(p.getString("key", ""), false),
         member = p.getString("member", ""),
         hubGroup = p.getString("hubGroup", "");
-    JSONObject q = call(url, token, member, withGroup(p, new JSONObject().put("action", "list")));
+    JSONObject q = repo.fetch();
     if (!q.optBoolean("ok"))
       return errorMessage(
           q,
@@ -599,14 +618,13 @@ class Sync {
     JSONArray remote = q.getJSONArray("names");
     JSONArray before = new JSONArray(p.getString("names", "[]"));
     SharedPreferences.Editor state =
-        p.edit()
+        repo.stage(q)
             .remove("periodTarget")
             .putString("sheet", id)
             .putString("names", remote.toString())
             .putString("member", q.getString("member"))
             .putBoolean("owner", q.getBoolean("owner"))
-            .putInt("maxRows", q.optInt("maxRows", 500))
-            .putString("cache", q.getJSONArray("records").toString());
+            .putInt("maxRows", q.optInt("maxRows", 500));
     if (hubGroup.isEmpty() && !remoteGroup.isEmpty()) {
       hubGroup = remoteGroup;
       state.putString("hubGroup", remoteGroup);
@@ -631,7 +649,7 @@ class Sync {
           p.edit().putBoolean("conflict-" + item.getString("id"), true).apply();
           continue;
         }
-        pendingOut.add(item);
+        if (!p.getBoolean("conflict-" + item.getString("id"), false)) pendingOut.add(item);
       }
     boolean batchSupported = pendingOut.size() >= 2;
     if (batchSupported) {
@@ -668,7 +686,7 @@ class Sync {
           if (failArr != null && failArr.length() > 0)
             return I18n.t(
                 "บันทึกไม่สำเร็จ ตรวจข้อมูลและขนาดชีต", "Save failed. Check data and sheet size.");
-        } else if (off == 0) {
+        } else if (off == 0 && !result.has("code")) {
           batchSupported = false;
           break;
         } else {
@@ -700,27 +718,33 @@ class Sync {
       }
     }
     if (sent) {
-      q = call(url, token, member, withGroup(p, new JSONObject().put("action", "list")));
+      q = repo.fetch();
       if (!q.optBoolean("ok") || !id.equals(q.optString("id")))
         return I18n.t("ตรวจสิทธิ์และชีตปลายทาง", "Check permissions and target sheet");
       receiveCategories(p, q);
     }
     JSONArray rows = q.getJSONArray("records");
-    SharedPreferences.Editor edit = p.edit().putString("cache", rows.toString());
-    for (int i = 0; i < rows.length(); i++) {
-      JSONObject r = rows.getJSONObject(i);
-      String key = "out-" + r.getString("id");
-      if (p.contains(key)) {
-        JSONObject local = new JSONObject(p.getString(key, ""));
+    SharedPreferences.Editor edit =
+        (sent ? repo.stage(q) : p.edit())
+            .putLong("lastSync", System.currentTimeMillis())
+            .putBoolean("syncOk", true)
+            .remove("failures")
+            .remove("retryAt");
+    if (hasPending(p))
+      for (int i = 0; i < rows.length(); i++) {
+        JSONObject r = rows.getJSONObject(i);
+        String key = "out-" + r.getString("id");
+        if (p.contains(key)) {
+          JSONObject local = new JSONObject(p.getString(key, ""));
 
-        boolean same = true;
-        for (String col :
-            "date type description amount paid_by split category note status payment_method bank source"
-                .split(" ")) if (!local.optString(col).equals(r.optString(col))) same = false;
-        if (same && local.toString().equals(p.getString(key, "")))
-          edit.remove(key).remove("conflict-" + r.getString("id"));
+          boolean same = true;
+          for (String col :
+              "date type description amount paid_by split category note status payment_method bank source"
+                  .split(" ")) if (!local.optString(col).equals(r.optString(col))) same = false;
+          if (same && local.toString().equals(p.getString(key, "")))
+            edit.remove(key).remove("conflict-" + r.getString("id"));
+        }
       }
-    }
     edit.commit();
     return (p.getBoolean("categoryApi", false)
             ? I18n.t("เชื่อมต่อแล้ว", "Connected")

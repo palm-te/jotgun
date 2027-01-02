@@ -1288,6 +1288,7 @@ public class Main extends Activity {
       item.setOnClickListener(
           v -> {
             tab = x;
+            conflictOnly = false;
             render();
             scroll.scrollTo(0, 0);
           });
@@ -1356,6 +1357,8 @@ public class Main extends Activity {
   public void onResume() {
     super.onResume();
     active = this;
+    for (Groups.Entry entry : Groups.list(this))
+      if (!entry.isLocal) RetryJob.schedule(this, entry.id, Groups.prefs(this, entry.id));
     render();
     sync();
     scan(null);
@@ -1369,15 +1372,20 @@ public class Main extends Activity {
   }
 
   void sync() {
-    if (syncing || !p.contains("url")) return;
+    if (!p.contains("url")) return;
+    String group = Groups.activeId(this);
+    SharedPreferences prefs = p;
+    RetryJob.schedule(this, group, prefs);
+    if (syncing) return;
     syncing = true;
     network.execute(
         () -> {
           try {
-            status = Sync.run(p);
-            String remoteName = p.getString("groupName", "");
+            String result = Sync.run(prefs);
+            if (p == prefs) status = result;
+            String remoteName = prefs.getString("groupName", "");
             if (!remoteName.isEmpty())
-              Groups.updateName(getApplicationContext(), Groups.activeId(getApplicationContext()), remoteName);
+              Groups.updateName(getApplicationContext(), group, remoteName);
           } catch (Exception e) {
             status =
                 t(
@@ -1694,7 +1702,10 @@ public class Main extends Activity {
     return String.format(Locale.US, "฿%,.2f", java.math.BigDecimal.valueOf(n, 2));
   }
 
+  boolean conflictOnly = false;
+
   void resetViewFilters() {
+    conflictOnly = false;
     selectedMonth = "";
     entryMonthFilter = "";
     entryCategoryFilter = "";
@@ -1881,19 +1892,11 @@ public class Main extends Activity {
   }
 
   List<JSONObject> loadRows() {
-    Map<String, JSONObject> all = new LinkedHashMap<>();
+    List<JSONObject> out = new ArrayList<>();
     try {
-      JSONArray cache = new JSONArray(p.getString("cache", "[]"));
-      for (int i = 0; i < cache.length(); i++) {
-        JSONObject r = cache.getJSONObject(i);
-        all.put(r.getString("id"), r);
-      }
-      for (String k : p.getAll().keySet()) {
-        if (k.startsWith("out-")) all.put(k.substring(4), new JSONObject(p.getString(k, "")));
-      }
-    } catch (Exception ignored) {
+      out.addAll(new LedgerRepository(p).visible());
+    } catch (JSONException ignored) {
     }
-    List<JSONObject> out = new ArrayList<>(all.values());
     out.sort((a, b) -> b.optString("date").compareTo(a.optString("date")));
     return out;
   }
@@ -3198,7 +3201,7 @@ public class Main extends Activity {
             LinearLayout box = card();
             line(
                 box,
-                t("เก็บแยกรอบเก่า • ", "Previous period • ")
+                t("สำเนาในเครื่อง • ", "Local copy • ")
                     + held.optString("date")
                     + " • "
                     + held.optString("description")
@@ -3261,7 +3264,10 @@ public class Main extends Activity {
                 });
           }
       }
-      List<Recurring.DueItem> dueConfirm = processRecurringAutoAndPending(all);
+      List<Recurring.DueItem> dueConfirm =
+          p.contains("recoveryJob") || p.contains("periodTarget")
+              ? Collections.emptyList()
+              : processRecurringAutoAndPending(all);
       inbox.sort(
           (a, b) -> {
             int cmp = b.optString("date").compareTo(a.optString("date"));
@@ -4513,6 +4519,7 @@ public class Main extends Activity {
               active ? 0xffffffff : 0xff3f4d47,
               () -> {
                 entryFilter = idx;
+                conflictOnly = false;
                 entryLimit = 100;
                 render();
               });
@@ -4574,8 +4581,17 @@ public class Main extends Activity {
           body.addView(banner, bLp);
         }
 
+        if (conflictOnly)
+          subtleButton(
+              body,
+              t("แสดงทั้งหมด", "Show all"),
+              () -> {
+                conflictOnly = false;
+                render();
+              });
         List<JSONObject> filtered = new ArrayList<>();
         for (JSONObject r : rows) {
+          if (conflictOnly && !p.getBoolean("conflict-" + r.optString("id"), false)) continue;
           String type = r.optString("type");
           if (entryFilter == 1 && !"expense".equals(type)) continue;
           if (entryFilter == 2 && !"income".equals(type)) continue;
@@ -4716,7 +4732,30 @@ public class Main extends Activity {
           outer.addView(rightCol, new LinearLayout.LayoutParams(0, -2, 1));
           c.addView(outer, -1, -2);
           if (opening) continue;
-          if (p.getBoolean("conflict-" + id, false))
+          if (p.getBoolean("conflict-" + id, false)) {
+            JSONObject remote = null;
+            for (int i = 0; i < cache.length(); i++) {
+              JSONObject candidate = cache.getJSONObject(i);
+              if (id.equals(candidate.optString("id"))) {
+                remote = candidate;
+                break;
+              }
+            }
+            String sheetInfo =
+                remote == null
+                    ? t("ไม่พบรายการในชีต", "Missing on Sheet")
+                    : remote.optString("description")
+                        + " • ฿"
+                        + remote.optString("amount")
+                        + " • "
+                        + remote.optString("date")
+                        + " • "
+                        + remote.optString("paid_by")
+                        + " • "
+                        + remote.optString("split")
+                        + " • "
+                        + remote.optString("note");
+            muted(c, t("ข้อมูลในชีต • ", "Sheet • ") + sheetInfo, 13);
             pillButton(
                 c,
                 t("ข้อมูลขัดแย้ง • ตรวจ", "Conflict • Review"),
@@ -4726,17 +4765,21 @@ public class Main extends Activity {
                     new AlertDialog.Builder(this)
                         .setMessage(
                             t(
-                                "ทิ้งการแก้ในเครื่องและใช้ข้อมูลล่าสุดจากชีต?",
-                                "Discard local edits and use the latest data from Google Sheets?"))
+                                "เก็บสำเนาในตั้งค่าและใช้ข้อมูลล่าสุดจากชีต?",
+                                "Keep a copy in Settings and use the latest Sheet data?"))
                         .setPositiveButton(
                             t("ใช้ชีต", "Use Sheet"),
                             (d, i) -> {
-                              p.edit().remove("out-" + id).remove("conflict-" + id).apply();
+                              p.edit()
+                                  .putString("held-out-" + id, r.toString())
+                                  .remove("out-" + id)
+                                  .remove("conflict-" + id)
+                                  .apply();
                               render();
                             })
                         .setNegativeButton(t("ยกเลิก", "Cancel"), null)
                         .show());
-          else if (p.contains("out-" + id) && p.contains("url"))
+          } else if (p.contains("out-" + id) && p.contains("url"))
             muted(c, t("รอซิงก์", "Pending sync"), 12);
           else c.setOnClickListener(v -> edit(r));
         }
@@ -4919,6 +4962,85 @@ public class Main extends Activity {
           subtleButton(shRow3, t("กู้ชีตใหม่", "Recover sheet"), this::recoverSheetDialog);
         }
         grpCard.addView(shRow3, -1, -2);
+        if (groupMode) {
+          LinearLayout syncCard = card();
+          int max = p.getInt("maxRows", 500), count = p.getInt("remoteCount", cache.length());
+          int conflicts = 0;
+          for (String k : p.getAll().keySet())
+            if (k.startsWith("conflict-") && p.contains("out-" + k.substring(9))) conflicts++;
+          JSONArray bad = new JSONArray(p.getString("badRows", "[]"));
+          long last = p.getLong("lastSync", 0);
+          boolean ok = p.getBoolean("syncOk", false);
+          line(syncCard, t("การซิงก์ข้อมูล", "Sync status"), 18);
+          badge(
+              syncCard,
+              syncing
+                  ? t("กำลังซิงก์", "Syncing")
+                  : ok ? t("เชื่อมต่อแล้ว", "Connected") : t("รอการเชื่อมต่อ", "Waiting for sync"),
+              ok ? 0xffedf8f3 : 0xfffff4e3,
+              ok ? 0xff10654a : 0xff955500);
+          muted(
+              syncCard,
+              t("สำเร็จล่าสุด • ", "Last success • ")
+                  + (last == 0
+                      ? "—"
+                      : new java.text.SimpleDateFormat("dd/MM HH:mm:ss", Locale.US)
+                          .format(new Date(last))),
+              13);
+          line(syncCard, t("รายการบนชีต ", "Sheet entries ") + count + " / " + max, 15);
+          ProgressBar usage =
+              new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+          usage.setMax(max);
+          usage.setProgress(count);
+          syncCard.addView(usage, -1, dp(14));
+          line(
+              syncCard,
+              t("รอส่ง ", "Pending ")
+                  + Math.max(0, pending - conflicts)
+                  + t(" • ขัดแย้ง ", " • Conflicts ")
+                  + conflicts
+                  + t(" • แถวผิดปกติ ", " • Invalid rows ")
+                  + bad.length(),
+              14);
+          if (bad.length() > 0) muted(syncCard, bad.toString(), 13);
+          if (conflicts > 0)
+            subtleButton(
+                syncCard,
+                t("ดูรายการขัดแย้ง", "Review conflicts"),
+                () -> {
+                  tab = 2;
+                  resetViewFilters();
+                  conflictOnly = true;
+                  render();
+                  scroll.scrollTo(0, 0);
+                });
+          if (!ok && p.contains("retryAt"))
+            muted(
+                syncCard,
+                t("ลองอัตโนมัติหลัง ", "Retry after ")
+                    + new java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
+                        .format(new Date(p.getLong("retryAt", 0))),
+                13);
+          tonalButton(
+              syncCard,
+              t("ซิงก์ตอนนี้", "Sync now"),
+              () -> {
+                sync();
+                render();
+              });
+          subtleButton(
+              syncCard,
+              t("ตรวจข้อมูลทั้งหมด", "Full check"),
+              () -> {
+                if (syncing) {
+                  toast(t("กำลังซิงก์", "Syncing"));
+                  return;
+                }
+                p.edit().remove("cursor").remove("fullCheck").apply();
+                sync();
+                render();
+              });
+        }
 
         if (groupMode) {
           try {
@@ -7980,6 +8102,12 @@ public class Main extends Activity {
                           aiBtnHolder[0].setEnabled(true);
                           aiBtnHolder[0].setText(t("✨ อ่านด้วย AI", "✨ Scan with AI"));
                           if (!dlg.isShowing()) return;
+                          for (String k : new String[] {"reference", "time"})
+                            if (!ai.optString(k).isEmpty())
+                              try {
+                                r.put(k, ai.optString(k));
+                              } catch (JSONException ignored) {
+                              }
                           if (!ai.optString("amount").isEmpty())
                             amount.setText(ai.optString("amount"));
                           if (!ai.optString("destination").isEmpty())
@@ -8032,8 +8160,7 @@ public class Main extends Activity {
                         () -> {
                           aiBtnHolder[0].setEnabled(true);
                           aiBtnHolder[0].setText(t("✨ อ่านด้วย AI", "✨ Scan with AI"));
-                          toast(
-                              t("เรียก AI ไม่สำเร็จ", "AI failed") + err);
+                          toast(t("เรียก AI ไม่สำเร็จ", "AI failed") + err);
                         });
                   }
                 });
@@ -8071,6 +8198,7 @@ public class Main extends Activity {
       if (System.currentTimeMillis() - prefs.getLong("categoriesReceived", 0) > 15000) sync();
     }
 
+    String[] approvedDuplicate = {""};
     saveBtn.setOnClickListener(
         v -> {
           try {
@@ -8087,6 +8215,13 @@ public class Main extends Activity {
             String id = r.optString("id", UUID.randomUUID().toString());
             boolean repay = typeIdx[0] == 1;
             SharedPreferences dst = targetPrefs[0];
+            if (dst.contains("recoveryJob") || dst.contains("periodTarget")) {
+              toast(
+                  t(
+                      "ตรวจการกู้คืนหรือรายการต่างรอบก่อน",
+                      "Resolve recovery or held entries first"));
+              return;
+            }
             if (!Arrays.equals(rosterRef[0], names(dst))) {
               toast(
                   t(
@@ -8124,6 +8259,82 @@ public class Main extends Activity {
             String savedAmt = java.math.BigDecimal.valueOf(cents(str(amount)), 2).toPlainString();
             String savedDesc = str(title);
             String saveId = id;
+            if (slip && !existing && "expense".equals(savedType)) {
+              String evidence =
+                  Rules.slipId(
+                      r.optString("photo"),
+                      savedBank,
+                      r.optString("reference"),
+                      day.toString(),
+                      r.optString("time"),
+                      savedAmt,
+                      str(destination));
+              JSONObject match =
+                  new LedgerRepository(dst)
+                      .duplicate(
+                          evidence,
+                          day.toString(),
+                          savedAmt,
+                          savedBank,
+                          str(destination),
+                          savedDesc);
+              String confirmation = evidence + targetGroupId[0] + savedAmt + savedDesc + day;
+              if (match != null && !confirmation.equals(approvedDuplicate[0])) {
+                LinearLayout warning = col();
+                warning.setPadding(dp(24), dp(18), dp(24), dp(20));
+                line(warning, t("พบรายการที่อาจซ้ำ", "Possible duplicate"), 20);
+                line(
+                    warning,
+                    match.optString("description") + " • ฿" + match.optString("amount"),
+                    17);
+                muted(
+                    warning,
+                    match.optString("date")
+                        + " • "
+                        + match.optString("bank")
+                        + " • "
+                        + match.optString("paid_by"),
+                    14);
+                Dialog sheet = new Dialog(this);
+                sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+                style(warning, 0xffffffff, 24, 0xffe3ece8);
+                tonalButton(
+                    warning,
+                    t("ดูรายการเดิม", "View previous entry"),
+                    () ->
+                        new AlertDialog.Builder(this)
+                            .setTitle(match.optString("description"))
+                            .setMessage(
+                                describe(match)
+                                    + "\n"
+                                    + match.optString("category")
+                                    + " • "
+                                    + match.optString("payment_method")
+                                    + "\n"
+                                    + match.optString("note"))
+                            .setPositiveButton(t("ปิด", "Close"), null)
+                            .show());
+                subtleButton(
+                    warning,
+                    t("ยืนยันบันทึกแยก", "Save separately"),
+                    () -> {
+                      sheet.dismiss();
+                      approvedDuplicate[0] = confirmation;
+                      saveBtn.performClick();
+                    });
+                subtleButton(warning, t("ยกเลิก", "Cancel"), sheet::dismiss);
+                sheet.setContentView(warning);
+                sheet.show();
+                sheet.getWindow().setGravity(Gravity.BOTTOM);
+                sheet.getWindow().setLayout(-1, -2);
+                sheet.getWindow().setBackgroundDrawableResource(android.R.color.transparent);
+                return;
+              }
+              approvedDuplicate[0] = "";
+              saveId =
+                  evidence
+                      + (match == null ? "" : "_" + UUID.randomUUID().toString().substring(0, 12));
+            }
             Recurring.Rule createdRule = null;
             if (!existing && recEnableCb.isChecked() && (typeIdx[0] == 0 || typeIdx[0] == 3)) {
               int curI = 1, maxI = 0;
@@ -8865,6 +9076,7 @@ public class Main extends Activity {
         network.execute(
             () -> {
               try {
+                RetryJob.schedule(this, targetGroupId, dst);
                 Sync.run(dst);
               } catch (Exception ignored) {
               }
@@ -8877,6 +9089,7 @@ public class Main extends Activity {
             network.execute(
                 () -> {
                   try {
+                    RetryJob.schedule(this, gid, gp);
                     Sync.run(gp);
                   } catch (Exception ignored) {
                   }

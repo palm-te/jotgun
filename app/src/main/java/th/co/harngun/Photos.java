@@ -308,11 +308,13 @@ class Photos {
             try {
               boolean trusted = Boolean.TRUE.equals(images.get(key));
               String amt = "", bank = "", day = "", dest = "", desc = "", cat = "";
+              String ref="",time="";
               boolean aiUsed = false, accepted = false;
               // AI-first for bank-album and manually picked slips when Gemini API key is configured.
               if (useAi && trusted) {
                 try {
                   JSONObject ai = Gemini.parseSlip(c, b, cats);
+                  ref=ai.optString("reference");time=ai.optString("time");
                   amt = ai.optString("amount");
                   day = ai.optString("date");
                   bank = ai.optString("bank");
@@ -335,6 +337,7 @@ class Photos {
                 api.setImage(b);
                 String text = Objects.toString(api.getUTF8Text(), "");
                 String spatial = spatialText(api);
+                ref=Rules.reference(text);time=Rules.timeOf(text);
                 amt = Rules.amount(text);
                 bank = Rules.bank(text);
                 if (bank.isEmpty() && !spatial.isEmpty()) bank = Rules.bank(spatial);
@@ -352,6 +355,8 @@ class Photos {
                         if (!ai.optString("destination").isEmpty()) dest = ai.optString("destination");
                         if (!ai.optString("description").isEmpty()) desc = ai.optString("description");
                         if (!ai.optString("category").isEmpty()) cat = ai.optString("category");
+                        if(ref.isEmpty())ref=ai.optString("reference");
+                        if(time.isEmpty())time=ai.optString("time");
                         aiUsed = true;
                       }
                     } catch (Exception ignored) {
@@ -384,7 +389,7 @@ class Photos {
                 }
                 JSONObject j =
                     new JSONObject()
-                        .put("photo", id)
+                        .put("photo", id).put("reference",ref).put("time",time)
                         .put("bank", bank)
                         .put("date", day)
                         .put("destination", dest)
@@ -451,6 +456,7 @@ class Photos {
         Bitmap b = decode(c, Uri.fromFile(f), 1600);
         try {
           JSONObject ai = Gemini.parseSlip(c, b, cats);
+          for(String k:new String[]{"reference","time"})if(!ai.optString(k).isEmpty())j.put(k,ai.optString(k));
           if (!ai.optString("amount").isEmpty()) j.put("amount", ai.optString("amount"));
           if (!ai.optString("date").isEmpty()) j.put("date", ai.optString("date"));
           if (!ai.optString("bank").isEmpty()) j.put("bank", ai.optString("bank"));

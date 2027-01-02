@@ -6,8 +6,8 @@ android {
   applicationId 'th.co.harngun'
   minSdk 28
   targetSdk 35
-  versionCode 43
-  versionName '0.10.2'
+  versionCode 44
+  versionName '0.10.3'
  }
  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
  packaging {
