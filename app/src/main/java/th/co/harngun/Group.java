@@ -183,6 +183,41 @@ final class Group {
     return out;
   }
 
+  /**
+   * Proportionally rescales a custom split string (e.g. "Palm=650.00,Kun=470.00")
+   * when the entry's total amount changes (e.g. foreign-currency credit card FX update).
+   * Returns the original split unchanged if it is not a custom split.
+   */
+  static String rescaleCustomSplit(String split, long oldTotalCents, long newTotalCents) {
+    if (split == null || !isCustomSplit(split) || newTotalCents <= 0) return split;
+    Map<String, Long> parsed = parseSplitShares(oldTotalCents > 0 ? oldTotalCents : 0, split);
+    if (parsed == null || parsed.isEmpty()) {
+      // Fallback: parse weights directly even if oldTotalCents didn't match.
+      parsed = new LinkedHashMap<>();
+      for (String raw : split.split(",")) {
+        String p = raw.trim();
+        int eq = p.lastIndexOf('=');
+        if (eq <= 0 || eq >= p.length() - 1) return split;
+        String nm = p.substring(0, eq).trim();
+        long c = Rules.cents(p.substring(eq + 1).trim());
+        if (c > 0) parsed.put(nm, c);
+      }
+      if (parsed.isEmpty()) return split;
+    }
+    List<String> order = new ArrayList<>(parsed.keySet());
+    double[] weights = new double[order.size()];
+    for (int i = 0; i < order.size(); i++) {
+      weights[i] = parsed.get(order.get(i));
+    }
+    long[] scaled = distributeByWeights(newTotalCents, weights);
+    if (scaled == null) return split;
+    Map<String, Long> next = new LinkedHashMap<>();
+    for (int i = 0; i < order.size(); i++) {
+      if (scaled[i] > 0) next.put(order.get(i), scaled[i]);
+    }
+    return formatCustomSplit(next, order);
+  }
+
   final List<String> names;
 
   Group(String[] values) {
