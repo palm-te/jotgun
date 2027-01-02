@@ -6562,7 +6562,7 @@ public class Main extends Activity {
     recFieldsBox.setVisibility(View.GONE);
     int initRecDay = LocalDate.now().getDayOfMonth();
     try {
-      initRecDay = LocalDate.parse(str(date)).getDayOfMonth();
+      initRecDay = LocalDate.parse(dateIso[0]).getDayOfMonth();
     } catch (Exception ignored) {
     }
     int[] recDayRef = {Recurring.clampDay(initRecDay)};
@@ -6677,7 +6677,7 @@ public class Main extends Activity {
 
           LocalDate thisDay = LocalDate.now();
           try {
-            thisDay = LocalDate.parse(str(date));
+            thisDay = LocalDate.parse(dateIso[0]);
           } catch (Exception ignored) {
           }
           LocalDate nextMonthDate =
@@ -6770,7 +6770,7 @@ public class Main extends Activity {
     rDayEt.addTextChangedListener(recShortcutWatch);
     rCurInstEt.addTextChangedListener(recShortcutWatch);
     rMaxInstEt.addTextChangedListener(recShortcutWatch);
-    date.addTextChangedListener(recShortcutWatch);
+    dateDisplay.addTextChangedListener(recShortcutWatch);
 
     // === Sticky Bottom Action Bar ===
     LinearLayout bottomBar = row();
