@@ -73,6 +73,7 @@ class Gemini {
     String catList = categories == null || categories.isEmpty() ? "" : String.join(", ", categories);
     String prompt =
         "Extract transaction details from this Thai bank payment slip image and return ONLY a JSON object with keys: "
+            + "is_slip (boolean: true ONLY if this image is an actual bank transfer slip, e-slip, or payment confirmation receipt; false for chat screenshots, shopping carts, account balance lists, expense tracker screenshots, or unrelated photos), "
             + "amount (string with 2 decimals like \"120.00\" or \"\"), "
             + "date (Gregorian YYYY-MM-DD converting Buddhist Era years by subtracting 543, or \"\"), "
             + "bank (sender bank, must be one of ["
@@ -672,6 +673,7 @@ class Gemini {
       }
     }
     return new JSONObject()
+        .put("is_slip", raw.optBoolean("is_slip", true))
         .put("amount", amount)
         .put("date", date)
         .put("bank", bank)
