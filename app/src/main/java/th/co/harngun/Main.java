@@ -5999,11 +5999,12 @@ public class Main extends Activity {
             toast(t("กรอกชื่อรายการ", "Enter a title"));
             return;
           }
+          long amtCents;
           String amtStr;
           try {
-            long c = cents(str(amtEt));
-            if (c <= 0) throw new IllegalArgumentException();
-            amtStr = java.math.BigDecimal.valueOf(c, 2).toPlainString();
+            amtCents = cents(str(amtEt));
+            if (amtCents <= 0) throw new IllegalArgumentException();
+            amtStr = java.math.BigDecimal.valueOf(amtCents, 2).toPlainString();
           } catch (Exception ex) {
             toast(t("กรอกยอดเงินให้ถูกต้อง", "Enter a valid amount"));
             return;
@@ -6016,8 +6017,13 @@ public class Main extends Activity {
           draft.amount = amtStr;
           draft.note = str(noteEt);
           if ("expense".equals(draft.type)) {
-            String sp = splitCtrl.buildSplitString();
-            draft.split = sp.isEmpty() ? draft.paidBy : sp;
+            String[] splitErr = {""};
+            String sp = splitCtrl.buildSplitOrError(amtCents, splitErr);
+            if (sp.isEmpty()) {
+              toast(splitErr[0].isEmpty() ? t("เลือกผู้ร่วมหาร", "Select split members") : splitErr[0]);
+              return;
+            }
+            draft.split = sp;
           } else {
             draft.split = draft.paidBy;
           }
